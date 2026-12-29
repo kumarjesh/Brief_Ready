@@ -72,7 +72,7 @@ interface AnalyzeApiResponse {
   engine: "gemini" | "local-deterministic";
 }
 
-const MODEL_NAME = "gemini-2.5-flash";
+const MODEL_NAME = "gemini-3.5-flash-lite";
 const REQUEST_TIMEOUT_MS = 22000;
 const MAX_INPUT_CHARS = 25000;
 const UNVERIFIED_QUOTE_LABEL = "Unverified quote — downgraded";
