@@ -1,0 +1,6 @@
+{
+  "name": "BriefReady",
+  "description": "Zero-Assumption Project Brief Review, Quote-Locked Scope Auditor, and Prioritized Client Clarification tool for freelancers and small teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
