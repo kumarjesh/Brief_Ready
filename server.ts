@@ -275,7 +275,9 @@ function sanitizeModelAnalysis(
 }
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const rawKey =
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
+  const apiKey = rawKey.trim().replace(/^["']|["']$/g, "");
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     return null;
   }

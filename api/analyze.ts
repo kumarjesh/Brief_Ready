@@ -1001,8 +1001,35 @@ function sanitizeModelAnalysis(
   };
 }
 
+function formatFallbackReason(error: unknown): string {
+  const raw =
+    error instanceof Error ? error.message : "Live AI service error.";
+  const upper = raw.toUpperCase();
+  if (raw.includes("GEMINI_API_KEY is not configured")) {
+    return "GEMINI_API_KEY is missing in environment variables (add it in Vercel Settings and redeploy).";
+  }
+  if (upper.includes("API_KEY_INVALID") || upper.includes("INVALID API KEY")) {
+    return "API key was rejected (invalid key). Double-check GEMINI_API_KEY in Vercel.";
+  }
+  if (upper.includes("PERMISSION_DENIED") || upper.includes("403")) {
+    return "API key permission denied (403). Check key restrictions and Gemini API access.";
+  }
+  if (upper.includes("RESOURCE_EXHAUSTED") || upper.includes("429")) {
+    return "Gemini API quota exceeded (429). Wait a moment or check billing/quota.";
+  }
+  if (upper.includes("NOT_FOUND") || upper.includes("404")) {
+    return `Model or endpoint not found (404): ${raw.slice(0, 140)}`;
+  }
+  if (upper.includes("TIMED OUT") || upper.includes("TIMEOUT")) {
+    return "Gemini API request timed out. Tap Retry Live AI to try again.";
+  }
+  return raw.replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
 async function analyzeWithGemini(rawText: string): Promise<AnalysisResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const rawKey =
+    process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
+  const apiKey = rawKey.trim().replace(/^["']|["']$/g, "");
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     throw new Error("GEMINI_API_KEY is not configured.");
   }
@@ -1116,11 +1143,10 @@ export default async function handler(
     };
     res.status(200).json(payload);
   } catch (error) {
-    const reason =
-      error instanceof Error ? error.message : "Live AI service error.";
+    const reason = formatFallbackReason(error);
     console.warn(
       "[BriefReady api/analyze] Falling back to local parser:",
-      reason
+      error instanceof Error ? error.message : error
     );
 
     const fallbackAnalysis = runLocalDeterministicParser(rawText);

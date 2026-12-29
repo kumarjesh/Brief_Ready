@@ -216,7 +216,14 @@ export default function App() {
         });
 
         if (!response.ok) {
-          throw new Error(`Analysis endpoint returned ${response.status}`);
+          throw new Error(`API returned HTTP ${response.status}`);
+        }
+
+        const contentType = response.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          throw new Error(
+            `API route returned ${contentType || "non-JSON"} instead of JSON (check Vercel /api/analyze deployment)`
+          );
         }
 
         const data = (await response.json()) as AnalyzeApiResponse;
@@ -387,9 +394,16 @@ export default function App() {
           }}
         >
           <div className="mx-auto max-w-[1440px] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-            <div className="flex items-center gap-2 font-medium">
-              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{FALLBACK_BANNER_TEXT}</span>
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="font-medium">{FALLBACK_BANNER_TEXT}</div>
+                {activeBrief.fallbackReason && (
+                  <div className="text-xs opacity-85 mt-0.5 break-words">
+                    Reason: {activeBrief.fallbackReason}
+                  </div>
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <button
