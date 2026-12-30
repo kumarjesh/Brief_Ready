@@ -16,7 +16,10 @@ import type {
   BriefSummary,
   ChangeLogEntry,
   ClientQuestion,
+  RateConfig,
   SavedBrief,
+  ScopeBaseline,
+  ScoreSnapshot,
   ThemeId,
   WorkspaceTab,
 } from "./types/brief.ts";
@@ -27,10 +30,13 @@ import {
 import { detectVagueTerms } from "./lib/vagueDetector.ts";
 import { calculateClarityScore } from "./lib/clarityScore.ts";
 import { runLocalDeterministicParser } from "./lib/localParser.ts";
+import { generateExplicitExclusions } from "./lib/exclusionsGenerator.ts";
 import {
   deriveBriefTitle,
+  loadRateConfig,
   loadSavedBriefs,
   loadSavedTheme,
+  persistRateConfig,
   persistSavedBriefs,
   persistTheme,
 } from "./lib/storage.ts";
@@ -122,6 +128,9 @@ export default function App() {
   const [savedBriefs, setSavedBriefs] = useState<SavedBrief[]>(() =>
     loadSavedBriefs()
   );
+  const [rateConfig, setRateConfig] = useState<RateConfig>(() =>
+    loadRateConfig()
+  );
   const [activeBriefId, setActiveBriefId] = useState<string | null>(null);
   const [rawInput, setRawInput] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -145,6 +154,10 @@ export default function App() {
   }, [savedBriefs]);
 
   useEffect(() => {
+    persistRateConfig(rateConfig);
+  }, [rateConfig]);
+
+  useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
@@ -159,6 +172,24 @@ export default function App() {
     () => (activeBrief ? calculateClarityScore(activeBrief.analysis) : null),
     [activeBrief]
   );
+
+  // Backfill explicit exclusions for older briefs loaded from localStorage
+  const activeBriefSummary = useMemo<BriefSummary | null>(() => {
+    if (!activeBrief) return null;
+    if (
+      activeBrief.analysis.brief.exclusions &&
+      activeBrief.analysis.brief.exclusions.length > 0
+    ) {
+      return activeBrief.analysis.brief;
+    }
+    return {
+      ...activeBrief.analysis.brief,
+      exclusions: generateExplicitExclusions(
+        activeBrief.rawText,
+        activeBrief.analysis
+      ),
+    };
+  }, [activeBrief]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -191,7 +222,11 @@ export default function App() {
   );
 
   const handleAnalyze = useCallback(
-    async (textOverride?: string, targetBriefId?: string | null) => {
+    async (
+      textOverride?: string,
+      targetBriefId?: string | null,
+      snapshotLabel?: string
+    ) => {
       const text = (textOverride ?? rawInput).trim();
       if (text.length < 15) {
         setIntakeError(
@@ -239,35 +274,102 @@ export default function App() {
 
       // Run client-side verbatim quote-locking validator & merge vague detector
       const validatedAnalysis = finalizeClientValidation(text, rawAnalysis);
+      const nextScore = calculateClarityScore(validatedAnalysis);
       const now = new Date().toISOString();
 
       if (targetBriefId) {
+        const existing = savedBriefs.find((b) => b.id === targetBriefId);
+        const priorScore = existing
+          ? calculateClarityScore(existing.analysis)
+          : null;
+
         setSavedBriefs((prev) =>
-          prev.map((b) =>
-            b.id === targetBriefId
-              ? {
-                  ...b,
-                  rawText: text,
-                  analysis: validatedAnalysis,
-                  updatedAt: now,
-                  usedFallback,
-                  fallbackReason,
-                }
-              : b
-          )
+          prev.map((b) => {
+            if (b.id !== targetBriefId) return b;
+            const prevExclusions = b.analysis.brief.exclusions;
+            const nextExclusions =
+              prevExclusions && prevExclusions.length > 0
+                ? prevExclusions
+                : generateExplicitExclusions(text, validatedAnalysis);
+
+            const baseHistory: ScoreSnapshot[] =
+              b.scoreHistory && b.scoreHistory.length > 0
+                ? b.scoreHistory
+                : priorScore
+                ? [
+                    {
+                      id: `snap-init-${b.id}`,
+                      label: "Initial audit",
+                      score: priorScore.score,
+                      verdict: priorScore.verdict,
+                      timestamp: b.createdAt,
+                    },
+                  ]
+                : [];
+
+            const nextSnapshot: ScoreSnapshot = {
+              id: `snap-${Date.now()}`,
+              label: snapshotLabel || "Re-audited",
+              score: nextScore.score,
+              verdict: nextScore.verdict,
+              timestamp: now,
+            };
+
+            return {
+              ...b,
+              rawText: text,
+              analysis: {
+                ...validatedAnalysis,
+                brief: {
+                  ...validatedAnalysis.brief,
+                  exclusions: nextExclusions,
+                },
+              },
+              scoreHistory: [...baseHistory, nextSnapshot],
+              updatedAt: now,
+              usedFallback,
+              fallbackReason,
+            };
+          })
         );
         setActiveBriefId(targetBriefId);
         if (usedFallback) setDismissedFallbackId(null);
+
+        if (snapshotLabel && priorScore) {
+          const delta = nextScore.score - priorScore.score;
+          const deltaText = delta >= 0 ? `+${delta}%` : `${delta}%`;
+          showToast(
+            `${snapshotLabel}: ${priorScore.score}% → ${nextScore.score}% (${deltaText})`
+          );
+        }
       } else {
         const newId = `brief-${Date.now()}`;
+        const defaultExclusions = generateExplicitExclusions(
+          text,
+          validatedAnalysis
+        );
+        const initialSnapshot: ScoreSnapshot = {
+          id: `snap-${Date.now()}`,
+          label: "Initial audit",
+          score: nextScore.score,
+          verdict: nextScore.verdict,
+          timestamp: now,
+        };
         const newBrief: SavedBrief = {
           id: newId,
           title: deriveBriefTitle(text, validatedAnalysis.brief.projectGoal),
           rawText: text,
           createdAt: now,
           updatedAt: now,
-          analysis: validatedAnalysis,
+          analysis: {
+            ...validatedAnalysis,
+            brief: {
+              ...validatedAnalysis.brief,
+              exclusions: defaultExclusions,
+            },
+          },
           changeLog: [],
+          scoreHistory: [initialSnapshot],
           usedFallback,
           fallbackReason,
         };
@@ -281,8 +383,68 @@ export default function App() {
       setRawInput(text);
       setIsAnalyzing(false);
     },
-    [rawInput]
+    [rawInput, savedBriefs, showToast]
   );
+
+  const handleAppendClientReply = useCallback(
+    (replyText: string) => {
+      if (!activeBrief) return;
+      const clean = replyText.trim();
+      if (!clean) return;
+      const dateLabel = new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      const combined = `${activeBrief.rawText.trim()}\n\n--- Client Reply (${dateLabel}) ---\n${clean}`;
+      void handleAnalyze(combined, activeBrief.id, "Client reply");
+    },
+    [activeBrief, handleAnalyze]
+  );
+
+  const handleLockBaseline = useCallback(() => {
+    if (!activeBrief || !metrics || !activeBriefSummary) return;
+    const nextVersion = (activeBrief.baseline?.version ?? 0) + 1;
+    const baseline: ScopeBaseline = {
+      version: nextVersion,
+      lockedAt: new Date().toISOString(),
+      clarityScore: metrics.score,
+      projectGoal: activeBriefSummary.projectGoal,
+      timeline: activeBriefSummary.timeline,
+      contentOwnership: activeBriefSummary.contentOwnership,
+      acceptanceCriteria: activeBriefSummary.acceptanceCriteria,
+      deliverables: activeBriefSummary.checklist.map((item) => item.text),
+      exclusions: (activeBriefSummary.exclusions ?? [])
+        .filter((e) => e.included)
+        .map((e) => e.text),
+    };
+    updateActiveBrief((cur) => ({ ...cur, baseline }));
+    showToast(`Baseline v${nextVersion} locked`);
+  }, [activeBrief, activeBriefSummary, metrics, showToast, updateActiveBrief]);
+
+  const handleUnlockBaseline = useCallback(() => {
+    if (!activeBrief?.baseline) return;
+    updateActiveBrief((cur) => ({ ...cur, baseline: undefined }));
+    showToast("Baseline unlocked — edit and re-lock when ready");
+  }, [activeBrief, showToast, updateActiveBrief]);
+
+  const handleRegenerateExclusions = useCallback(() => {
+    if (!activeBrief) return;
+    const defaults = generateExplicitExclusions(
+      activeBrief.rawText,
+      activeBrief.analysis
+    );
+    updateActiveBrief((cur) => ({
+      ...cur,
+      analysis: {
+        ...cur.analysis,
+        brief: {
+          ...cur.analysis.brief,
+          exclusions: defaults,
+        },
+      },
+    }));
+    showToast("Default exclusions regenerated");
+  }, [activeBrief, showToast, updateActiveBrief]);
 
   const handleNewRequest = useCallback(() => {
     setActiveBriefId(null);
@@ -457,6 +619,10 @@ export default function App() {
               updateActiveBrief((cur) => ({ ...cur, title: newTitle }))
             }
             metrics={metrics}
+            baseline={activeBrief.baseline}
+            scoreHistory={activeBrief.scoreHistory}
+            onLockBaseline={handleLockBaseline}
+            onUnlockBaseline={handleUnlockBaseline}
           />
 
           {/* Mobile Pane Switcher */}
@@ -528,9 +694,10 @@ export default function App() {
                   onSelectAnchor={(anchor) => {
                     setActiveAnchor(anchor);
                   }}
-                  onReanalyze={(newRawText) =>
-                    handleAnalyze(newRawText, activeBrief.id)
+                  onReanalyze={(newRawText, label) =>
+                    handleAnalyze(newRawText, activeBrief.id, label)
                   }
+                  onAppendClientReply={handleAppendClientReply}
                   isAnalyzing={isAnalyzing}
                 />
               </div>
@@ -601,10 +768,10 @@ export default function App() {
                     />
                   )}
 
-                  {activeTab === "brief" && (
+                  {activeTab === "brief" && activeBriefSummary && (
                     <BriefTab
                       title={activeBrief.title}
-                      brief={activeBrief.analysis.brief}
+                      brief={activeBriefSummary}
                       metrics={metrics}
                       onChangeBrief={(nextBrief: BriefSummary) =>
                         updateActiveBrief((cur) => ({
@@ -615,6 +782,7 @@ export default function App() {
                           },
                         }))
                       }
+                      onRegenerateExclusions={handleRegenerateExclusions}
                       onCopy={handleCopy}
                     />
                   )}
@@ -640,6 +808,10 @@ export default function App() {
                     <ChangeLogTab
                       title={activeBrief.title}
                       entries={activeBrief.changeLog}
+                      baseline={activeBrief.baseline}
+                      rateConfig={rateConfig}
+                      onChangeRateConfig={setRateConfig}
+                      onLockBaseline={handleLockBaseline}
                       onChangeEntries={(nextEntries: ChangeLogEntry[]) =>
                         updateActiveBrief((cur) => ({
                           ...cur,

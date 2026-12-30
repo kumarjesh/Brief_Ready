@@ -32,12 +32,20 @@ export interface ClientQuestion {
   selected: boolean;
 }
 
+export interface ExclusionItem {
+  id: string;
+  text: string;
+  reason: string;
+  included: boolean;
+}
+
 export interface BriefSummary {
   projectGoal: string;
   timeline: string;
   contentOwnership: string;
   acceptanceCriteria: string;
   checklist: { id: string; text: string; status: RequirementStatus }[];
+  exclusions?: ExclusionItem[];
 }
 
 export interface ChangeLogEntry {
@@ -47,6 +55,52 @@ export interface ChangeLogEntry {
   requestedDate: string;
   impact: "Timeline" | "Cost" | "Both" | "None";
   status: "Pending Approval" | "Approved" | "Declined";
+  estimatedHours?: number;
+  estimatedDays?: number;
+  estimatedCost?: number;
+  currency?: CurrencyCode;
+}
+
+export type CurrencyCode = "USD" | "EUR" | "GBP" | "INR";
+
+export interface RateConfig {
+  currency: CurrencyCode;
+  hourlyRate: number;
+}
+
+export interface ScopeBaseline {
+  version: number;
+  lockedAt: string;
+  clarityScore: number;
+  projectGoal: string;
+  timeline: string;
+  contentOwnership: string;
+  acceptanceCriteria: string;
+  deliverables: string[];
+  exclusions: string[];
+}
+
+export type CreepVerdict = "In-Scope" | "Ambiguous" | "Out-of-Scope";
+
+export interface ScopeCheckResult {
+  verdict: CreepVerdict;
+  summary: string;
+  reasoning: string;
+  baselineReferences: string[];
+  suggestedImpact: "Timeline" | "Cost" | "Both" | "None";
+  suggestedHours: number;
+  suggestedDays: number;
+  usedFallback?: boolean;
+  fallbackReason?: string;
+  engine?: "gemini" | "local-deterministic";
+}
+
+export interface ScoreSnapshot {
+  id: string;
+  label: string;
+  score: number;
+  verdict: ClarityVerdict;
+  timestamp: string;
 }
 
 export interface AnalysisResult {
@@ -84,6 +138,8 @@ export interface SavedBrief {
   changeLog: ChangeLogEntry[];
   usedFallback: boolean;
   fallbackReason?: string;
+  baseline?: ScopeBaseline;
+  scoreHistory?: ScoreSnapshot[];
 }
 
 export interface AnalyzeApiResponse {
@@ -91,6 +147,12 @@ export interface AnalyzeApiResponse {
   usedFallback: boolean;
   fallbackReason?: string;
   engine: "gemini" | "local-deterministic";
+}
+
+export interface MediaExtractResponse {
+  text: string;
+  mediaType: "image" | "audio";
+  modelUsed: string;
 }
 
 export type WorkspaceTab = "audit" | "brief" | "questions" | "changelog";

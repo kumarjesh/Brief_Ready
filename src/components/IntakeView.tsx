@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { ArrowRight, Loader2, Lock, Quote, ListChecks, MessageSquareText } from "lucide-react";
 import { SAMPLE_PRESETS } from "../lib/samples.ts";
+import { MediaIntakeButtons } from "./MediaIntakeButtons.tsx";
 
 interface IntakeViewProps {
   rawInput: string;
@@ -18,6 +20,7 @@ export function IntakeView({
   isAnalyzing,
   errorMessage,
 }: IntakeViewProps) {
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const trimmedLen = rawInput.trim().length;
   const isTooShort = trimmedLen < MIN_CHARS;
 
@@ -70,7 +73,7 @@ export function IntakeView({
           onChange={(e) => onChangeInput(e.target.value)}
           disabled={isAnalyzing}
           rows={7}
-          placeholder="Paste the client's email, WhatsApp message, or DM verbatim here…"
+          placeholder="Paste the client's email, WhatsApp message, or DM verbatim here — or import a screenshot / voice note below…"
           className="w-full resize-y px-4 py-3 text-sm sm:text-base leading-relaxed control-radius transition-colors duration-150 disabled:opacity-60"
           style={{
             backgroundColor: "var(--bg-surface-alt)",
@@ -78,6 +81,30 @@ export function IntakeView({
             border: "1px solid var(--border-strong)",
           }}
         />
+
+        {/* Multimodal Intake Row: Screenshot & Voice Note */}
+        <div
+          className="mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-2"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <span
+            className="text-xs font-medium"
+            style={{ color: "var(--fg-muted)" }}
+          >
+            Or import directly:
+          </span>
+          <MediaIntakeButtons
+            disabled={isAnalyzing}
+            onExtracted={(extracted) => {
+              const combined = rawInput.trim()
+                ? `${rawInput.trim()}\n\n${extracted}`
+                : extracted;
+              onChangeInput(combined);
+              if (mediaError) setMediaError(null);
+            }}
+            onError={(msg) => setMediaError(msg || null)}
+          />
+        </div>
 
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div
@@ -134,7 +161,7 @@ export function IntakeView({
           </p>
         )}
 
-        {errorMessage && (
+        {(errorMessage || mediaError) && (
           <p
             className="mt-3 rounded px-3 py-2 text-xs font-medium"
             role="alert"
@@ -144,7 +171,7 @@ export function IntakeView({
               border: "1px solid var(--missing-border)",
             }}
           >
-            {errorMessage}
+            {mediaError || errorMessage}
           </p>
         )}
       </div>

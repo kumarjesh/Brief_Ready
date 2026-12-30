@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
 import { detectVagueTerms } from "./src/lib/vagueDetector.ts";
 import { runLocalDeterministicParser } from "./src/lib/localParser.ts";
+import extractMediaHandler from "./api/extract-media.ts";
+import checkScopeHandler from "./api/check-scope.ts";
 import type {
   AnalysisResult,
   AnalyzeApiResponse,
@@ -343,7 +345,7 @@ async function analyzeWithGemini(rawText: string): Promise<AnalysisResult> {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "256kb" }));
+  app.use(express.json({ limit: "12mb" }));
 
   // Server-side Brief Analysis Endpoint
   app.post("/api/analyze", async (req, res) => {
@@ -388,9 +390,38 @@ async function startServer() {
     }
   });
 
+  // Reject non-POST requests to /api/analyze with 405
+  app.all("/api/analyze", (_req, res) => {
+    res.status(405).json({ error: "Method not allowed. Use POST." });
+  });
+
+  // Multimodal extraction (WhatsApp screenshots & voice notes)
+  app.all("/api/extract-media", (req, res) => {
+    void extractMediaHandler(req, res);
+  });
+
+  // Baseline v1 scope creep checker
+  app.all("/api/check-scope", (req, res) => {
+    void checkScopeHandler(req, res);
+  });
+
   // Health check endpoint
   app.get("/api/health", (_req, res) => {
-    res.json({ status: "ok" });
+    const check = (name: string) => {
+      const val = (process.env[name] || "").trim().replace(/^["']|["']$/g, "");
+      return val.length > 0 && val !== "MY_GEMINI_API_KEY";
+    };
+    res.json({
+      status: "ok",
+      runtime: "express",
+      hasGeminiKey: check("GEMINI_API_KEY"),
+      hasGoogleKey: check("GOOGLE_API_KEY"),
+    });
+  });
+
+  // Ensure unknown /api/* routes return JSON 404 instead of falling through to Vite
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "API route not found." });
   });
 
   const isProd = process.env.NODE_ENV === "production";

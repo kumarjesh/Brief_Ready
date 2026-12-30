@@ -1,11 +1,15 @@
 import { useState } from "react";
-import { Copy, Plus, Trash2 } from "lucide-react";
+import { Copy, Plus, RefreshCw, ShieldBan, Trash2 } from "lucide-react";
 import type {
   BriefSummary,
   ClarityMetrics,
+  ExclusionItem,
   RequirementStatus,
 } from "../types/brief.ts";
-import { formatBriefMarkdown } from "../lib/exportFormatters.ts";
+import {
+  formatBriefMarkdown,
+  formatExclusionsBlock,
+} from "../lib/exportFormatters.ts";
 import { StatusBadge } from "./StatusBadges.tsx";
 
 interface BriefTabProps {
@@ -13,6 +17,7 @@ interface BriefTabProps {
   brief: BriefSummary;
   metrics: ClarityMetrics;
   onChangeBrief: (next: BriefSummary) => void;
+  onRegenerateExclusions: () => void;
   onCopy: (text: string, label: string) => void;
 }
 
@@ -59,11 +64,16 @@ export function BriefTab({
   brief,
   metrics,
   onChangeBrief,
+  onRegenerateExclusions,
   onCopy,
 }: BriefTabProps) {
   const [newItemText, setNewItemText] = useState("");
   const [newItemStatus, setNewItemStatus] =
     useState<RequirementStatus>("Unclear");
+  const [newExclusionText, setNewExclusionText] = useState("");
+
+  const exclusions = brief.exclusions ?? [];
+  const includedExclusionsCount = exclusions.filter((e) => e.included).length;
 
   const handleFieldChange = (
     key: "projectGoal" | "timeline" | "contentOwnership" | "acceptanceCriteria",
@@ -113,8 +123,43 @@ export function BriefTab({
     });
   };
 
+  const handleUpdateExclusion = (id: string, patch: Partial<ExclusionItem>) => {
+    onChangeBrief({
+      ...brief,
+      exclusions: exclusions.map((item) =>
+        item.id === id ? { ...item, ...patch } : item
+      ),
+    });
+  };
+
+  const handleRemoveExclusion = (id: string) => {
+    onChangeBrief({
+      ...brief,
+      exclusions: exclusions.filter((item) => item.id !== id),
+    });
+  };
+
+  const handleAddExclusion = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = newExclusionText.trim();
+    if (!text) return;
+    onChangeBrief({
+      ...brief,
+      exclusions: [
+        ...exclusions,
+        {
+          id: `exc-${Date.now()}`,
+          text,
+          reason: "Custom exclusion added by you.",
+          included: true,
+        },
+      ],
+    });
+    setNewExclusionText("");
+  };
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-7">
       {/* Header + Copy Markdown */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div>
@@ -135,7 +180,7 @@ export function BriefTab({
           onClick={() =>
             onCopy(
               formatBriefMarkdown(title, brief, metrics),
-              "Copied Brief (Markdown)"
+              "Copied Brief + Exclusions (Markdown)"
             )
           }
           className="inline-flex h-9 items-center gap-1.5 px-3.5 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-opacity duration-150 hover:opacity-90"
@@ -202,7 +247,7 @@ export function BriefTab({
       {/* Deliverables Checklist */}
       <section
         aria-labelledby="deliverables-checklist-heading"
-        className="pt-4 border-t border-[var(--border-subtle)]"
+        className="pt-5 border-t border-[var(--border-subtle)]"
       >
         <div className="flex items-center justify-between gap-2 mb-3">
           <h3
@@ -270,7 +315,6 @@ export function BriefTab({
           </ul>
         )}
 
-        {/* Add checklist item */}
         <form
           onSubmit={handleAddItem}
           className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
@@ -320,6 +364,155 @@ export function BriefTab({
               Add Item
             </button>
           </div>
+        </form>
+      </section>
+
+      {/* Auto-Generated Explicit Exclusions */}
+      <section
+        aria-labelledby="explicit-exclusions-heading"
+        className="pt-5 border-t border-[var(--border-subtle)]"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <ShieldBan
+                className="h-4 w-4 shrink-0"
+                style={{ color: "var(--missing-fg)" }}
+                aria-hidden="true"
+              />
+              <h3
+                id="explicit-exclusions-heading"
+                className="text-sm font-bold"
+                style={{ color: "var(--fg-primary)" }}
+              >
+                Explicit Exclusions (Not Included in This Quote)
+              </h3>
+            </div>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--fg-muted)" }}>
+              <span className="font-mono-data tabular-nums font-semibold">
+                {includedExclusionsCount}
+              </span>{" "}
+              active exclusion{includedExclusionsCount === 1 ? "" : "s"} — included
+              automatically in Markdown exports and Baseline v1 locks.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onRegenerateExclusions}
+              className="inline-flex h-8 items-center gap-1 px-2.5 text-xs font-medium control-radius whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: "var(--bg-surface-alt)",
+                color: "var(--fg-secondary)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Reset Defaults
+            </button>
+            <button
+              type="button"
+              disabled={includedExclusionsCount === 0}
+              onClick={() =>
+                onCopy(
+                  `Not Included in This Quote:\n${formatExclusionsBlock(exclusions)}`,
+                  "Copied Exclusions!"
+                )
+              }
+              className="inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold control-radius whitespace-nowrap shrink-0 disabled:opacity-45"
+              style={{
+                backgroundColor: "var(--bg-surface-alt)",
+                color: "var(--fg-primary)",
+                border: "1px solid var(--border-strong)",
+              }}
+            >
+              <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+              Copy Exclusions
+            </button>
+          </div>
+        </div>
+
+        <ul className="divide-y divide-[var(--border-subtle)] border-t border-b border-[var(--border-subtle)]">
+          {exclusions.map((exc) => (
+            <li key={exc.id} className="flex items-start gap-3 py-3">
+              <input
+                type="checkbox"
+                checked={exc.included}
+                onChange={(e) =>
+                  handleUpdateExclusion(exc.id, { included: e.target.checked })
+                }
+                aria-label={`Include exclusion: ${exc.text}`}
+                className="mt-1 h-4 w-4 rounded cursor-pointer shrink-0 accent-[var(--accent)]"
+              />
+              <div className="min-w-0 flex-1">
+                <input
+                  type="text"
+                  value={exc.text}
+                  onChange={(e) =>
+                    handleUpdateExclusion(exc.id, { text: e.target.value })
+                  }
+                  aria-label="Exclusion text"
+                  className="w-full bg-transparent px-1.5 py-0.5 -mx-1.5 text-sm font-medium rounded focus:bg-[var(--bg-surface-alt)]"
+                  style={{
+                    color: exc.included
+                      ? "var(--fg-primary)"
+                      : "var(--fg-muted)",
+                    textDecoration: exc.included ? "none" : "line-through",
+                  }}
+                />
+                {exc.reason && (
+                  <p
+                    className="mt-0.5 text-xs"
+                    style={{ color: "var(--fg-muted)" }}
+                  >
+                    {exc.reason}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRemoveExclusion(exc.id)}
+                aria-label={`Remove exclusion ${exc.text}`}
+                className="mt-0.5 p-1.5 rounded transition-colors duration-150 hover:bg-[var(--missing-bg)] hover:text-[var(--missing-fg)] shrink-0"
+                style={{ color: "var(--fg-muted)" }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <form
+          onSubmit={handleAddExclusion}
+          className="mt-3 flex flex-col sm:flex-row gap-2"
+        >
+          <input
+            type="text"
+            value={newExclusionText}
+            onChange={(e) => setNewExclusionText(e.target.value)}
+            placeholder="Add a custom exclusion (e.g., No custom animations or video editing)…"
+            aria-label="New custom exclusion"
+            className="flex-1 min-w-0 h-9 px-3 text-sm control-radius"
+            style={{
+              backgroundColor: "var(--bg-surface-alt)",
+              color: "var(--fg-primary)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          />
+          <button
+            type="submit"
+            disabled={!newExclusionText.trim()}
+            className="inline-flex h-9 items-center justify-center gap-1.5 px-3.5 text-xs font-semibold control-radius whitespace-nowrap shrink-0 disabled:opacity-45"
+            style={{
+              backgroundColor: "var(--bg-surface-alt)",
+              color: "var(--fg-primary)",
+              border: "1px solid var(--border-strong)",
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Exclusion
+          </button>
         </form>
       </section>
     </div>
