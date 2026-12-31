@@ -1,6 +1,9 @@
 import { useState } from "react";
 import {
   Check,
+  CheckCircle2,
+  FileSignature,
+  Loader2,
   Lock,
   Pencil,
   TrendingUp,
@@ -10,6 +13,7 @@ import type {
   ClarityMetrics,
   ScopeBaseline,
   ScoreSnapshot,
+  SignoffReceiptDoc,
 } from "../types/brief.ts";
 import { VerdictBadge } from "./StatusBadges.tsx";
 
@@ -21,6 +25,10 @@ interface MetricsBarProps {
   scoreHistory?: ScoreSnapshot[];
   onLockBaseline: () => void;
   onUnlockBaseline: () => void;
+  activeSignoff: SignoffReceiptDoc | null;
+  isCreatingSignoff: boolean;
+  onCreateSignoff: () => void;
+  onOpenActiveSignoff: () => void;
 }
 
 export function MetricsBar({
@@ -31,6 +39,10 @@ export function MetricsBar({
   scoreHistory,
   onLockBaseline,
   onUnlockBaseline,
+  activeSignoff,
+  isCreatingSignoff,
+  onCreateSignoff,
+  onOpenActiveSignoff,
 }: MetricsBarProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
@@ -132,7 +144,7 @@ export function MetricsBar({
           {/* Baseline Lock Action */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {baseline ? (
-              <div className="inline-flex items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-2">
                 <span
                   className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0"
                   style={{
@@ -144,6 +156,57 @@ export function MetricsBar({
                   <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   Baseline v{baseline.version} Locked
                 </span>
+                {activeSignoff &&
+                activeSignoff.baselineVersion === baseline.version ? (
+                  <button
+                    type="button"
+                    onClick={onOpenActiveSignoff}
+                    className="inline-flex h-7 items-center gap-1.5 px-2.5 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
+                    style={
+                      activeSignoff.status === "confirmed"
+                        ? {
+                            backgroundColor: "var(--confirmed-bar)",
+                            color: "#ffffff",
+                          }
+                        : {
+                            backgroundColor: "var(--accent)",
+                            color: "var(--accent-fg)",
+                          }
+                    }
+                    title="View or copy the printable one-page scope sign-off receipt link"
+                  >
+                    {activeSignoff.status === "confirmed" ? (
+                      <>
+                        <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        Signed Off
+                      </>
+                    ) : (
+                      <>
+                        <FileSignature className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        Receipt Link
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isCreatingSignoff}
+                    onClick={onCreateSignoff}
+                    className="inline-flex h-7 items-center gap-1.5 px-2.5 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 disabled:opacity-50"
+                    style={{
+                      backgroundColor: "var(--accent)",
+                      color: "var(--accent-fg)",
+                    }}
+                    title="Freeze this baseline into a shareable one-page Scope Sign-Off Receipt"
+                  >
+                    {isCreatingSignoff ? (
+                      <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
+                    ) : (
+                      <FileSignature className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    )}
+                    Scope Receipt
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onUnlockBaseline}

@@ -1,13 +1,21 @@
 import { useState } from "react";
 import {
+  CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
+  Link2,
+  Loader2,
   Mail,
   MessageCircle,
   Plus,
   Trash2,
 } from "lucide-react";
-import type { ClientQuestion, QuestionPriority } from "../types/brief.ts";
+import type {
+  ClientQuestion,
+  QaShareDoc,
+  QuestionPriority,
+} from "../types/brief.ts";
 import {
   formatQuestionsForEmail,
   formatQuestionsForWhatsApp,
@@ -19,6 +27,11 @@ interface QuestionsTabProps {
   questions: ClientQuestion[];
   onChangeQuestions: (next: ClientQuestion[]) => void;
   onCopy: (text: string, label: string) => void;
+  activeQaShare: QaShareDoc | null;
+  isCreatingShare: boolean;
+  isAnalyzing: boolean;
+  onCreateShareLink: () => void;
+  onImportShareAnswers: (share: QaShareDoc) => void;
 }
 
 const PRIORITY_ORDER: QuestionPriority[] = ["P0", "P1", "P2"];
@@ -34,6 +47,11 @@ export function QuestionsTab({
   questions,
   onChangeQuestions,
   onCopy,
+  activeQaShare,
+  isCreatingShare,
+  isAnalyzing,
+  onCreateShareLink,
+  onImportShareAnswers,
 }: QuestionsTabProps) {
   const [previewMode, setPreviewMode] = useState<"none" | "whatsapp" | "email">(
     "none"
@@ -103,19 +121,39 @@ export function QuestionsTab({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={selectedCount === 0}
-              onClick={() => onCopy(whatsappText, "Copied for WhatsApp!")}
+              disabled={selectedCount === 0 || isCreatingShare}
+              onClick={onCreateShareLink}
               className="inline-flex h-9 items-center gap-1.5 px-3 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-opacity duration-150 hover:opacity-90 disabled:opacity-45"
               style={{
                 backgroundColor: "var(--accent)",
                 color: "var(--accent-fg)",
+              }}
+              title="Generate a zero-login link where the client can answer directly"
+            >
+              {isCreatingShare ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              Share Q&amp;A Link
+            </button>
+
+            <button
+              type="button"
+              disabled={selectedCount === 0}
+              onClick={() => onCopy(whatsappText, "Copied for WhatsApp!")}
+              className="inline-flex h-9 items-center gap-1.5 px-3 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-colors duration-150 disabled:opacity-45"
+              style={{
+                backgroundColor: "var(--bg-surface-alt)",
+                color: "var(--fg-primary)",
+                border: "1px solid var(--border-strong)",
               }}
             >
               <MessageCircle
                 className="h-3.5 w-3.5 shrink-0"
                 aria-hidden="true"
               />
-              Copy for WhatsApp
+              WhatsApp
             </button>
 
             <button
@@ -130,10 +168,112 @@ export function QuestionsTab({
               }}
             >
               <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              Copy for Email
+              Email
             </button>
           </div>
         </div>
+
+        {/* Active Shareable Q&A Status Banner */}
+        {activeQaShare && (
+          <div
+            className="p-3 control-radius flex flex-wrap items-center justify-between gap-3 text-xs"
+            style={
+              activeQaShare.status === "submitted" && !activeQaShare.importedToBrief
+                ? {
+                    backgroundColor: "var(--confirmed-bg)",
+                    color: "var(--confirmed-fg)",
+                    border: "1px solid var(--confirmed-border)",
+                  }
+                : {
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--fg-primary)",
+                    border: "1px solid var(--border-strong)",
+                  }
+            }
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              {activeQaShare.status === "submitted" ? (
+                <CheckCircle2
+                  className="h-4 w-4 shrink-0 mt-0.5"
+                  style={{ color: "var(--confirmed-fg)" }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Link2
+                  className="h-4 w-4 shrink-0 mt-0.5"
+                  style={{ color: "var(--accent-text)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <div className="min-w-0">
+                <div className="font-semibold">
+                  {activeQaShare.status === "open"
+                    ? "Active Q&A link — awaiting client reply"
+                    : activeQaShare.importedToBrief
+                    ? `Client answers imported${
+                        activeQaShare.clientName
+                          ? ` from ${activeQaShare.clientName}`
+                          : ""
+                      }`
+                    : `Client replied${
+                        activeQaShare.clientName
+                          ? ` (${activeQaShare.clientName})`
+                          : ""
+                      } — ready to import & re-audit`}
+                </div>
+                <div className="opacity-80 mt-0.5">
+                  {activeQaShare.questions.length} question
+                  {activeQaShare.questions.length === 1 ? "" : "s"} shared via
+                  private zero-login link
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onCopy(
+                    `${window.location.origin}/?qa=${encodeURIComponent(
+                      activeQaShare.shareId
+                    )}`,
+                    "Q&A link copied!"
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold control-radius whitespace-nowrap"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  color: "var(--fg-primary)",
+                  border: "1px solid var(--border-strong)",
+                }}
+              >
+                <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                Copy Link
+              </button>
+
+              {activeQaShare.status === "submitted" &&
+                !activeQaShare.importedToBrief && (
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => onImportShareAnswers(activeQaShare)}
+                    className="inline-flex h-8 items-center gap-1 px-3 text-xs font-semibold control-radius whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-50"
+                    style={{
+                      backgroundColor: "var(--confirmed-bar)",
+                      color: "#ffffff",
+                    }}
+                  >
+                    {isAnalyzing ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    Import &amp; Re-Audit
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
 
         {/* Preview toggles */}
         <div className="flex flex-wrap items-center gap-2 text-xs">

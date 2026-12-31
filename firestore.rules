@@ -1,0 +1,337 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isShareToken(id) {
+      return id is string && id.size() >= 16 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumberRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidBrief(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'rawText', 'analysis', 'changeLog',
+          'scoreHistory', 'clarityScore', 'clarityVerdict', 'usedFallback',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'rawText', 'analysis', 'changeLog',
+          'scoreHistory', 'baseline', 'clarityScore', 'clarityVerdict',
+          'usedFallback', 'fallbackReason', 'activeQaShareId',
+          'activeSignoffId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.rawText is string && data.rawText.size() >= 1 && data.rawText.size() <= 25000
+        && data.analysis is map
+        && data.analysis.keys().hasAll(['requirements', 'vagueTerms', 'brief', 'questions'])
+        && data.analysis.requirements is list && data.analysis.requirements.size() <= 60
+        && data.analysis.vagueTerms is list && data.analysis.vagueTerms.size() <= 60
+        && data.analysis.brief is map
+        && data.analysis.questions is list && data.analysis.questions.size() <= 60
+        && data.changeLog is list && data.changeLog.size() <= 100
+        && (data.changeLog.size() == 0 || data.changeLog[0] is map)
+        && data.scoreHistory is list && data.scoreHistory.size() <= 100
+        && (data.scoreHistory.size() == 0 || data.scoreHistory[0] is map)
+        && (!('baseline' in data) || data.baseline == null || data.baseline is map)
+        && data.clarityScore is number && data.clarityScore >= 0 && data.clarityScore <= 100
+        && data.clarityVerdict is string
+        && data.clarityVerdict in ['Safe to Quote', 'Clarify Before Quoting', 'High Scope Risk']
+        && data.usedFallback is bool
+        && isOptionalString(data, 'fallbackReason', 500)
+        && isOptionalString(data, 'activeQaShareId', 64)
+        && isOptionalString(data, 'activeSignoffId', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimelineEvent(data, briefId) {
+      return data.keys().hasAll([
+          'briefId', 'ownerId', 'eventType', 'label', 'content', 'source', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'briefId', 'ownerId', 'eventType', 'label', 'content', 'source',
+          'scoreBefore', 'scoreAfter', 'verdict', 'baselineVersion', 'createdAt'
+        ])
+        && isValidId(data.briefId) && data.briefId == briefId
+        && isValidId(data.ownerId)
+        && data.eventType is string
+        && data.eventType in [
+          'initial_brief', 'screenshot', 'voice_note', 'client_reply',
+          'qa_submitted', 'score_update', 'baseline_locked', 'scope_check',
+          'change_logged', 'signoff_confirmed'
+        ]
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.content is string && data.content.size() <= 10000
+        && data.source is string && data.source in ['freelancer', 'client', 'system']
+        && isOptionalNumberRange(data, 'scoreBefore', 0, 100)
+        && isOptionalNumberRange(data, 'scoreAfter', 0, 100)
+        && isOptionalString(data, 'verdict', 60)
+        && isOptionalNumberRange(data, 'baselineVersion', 1, 1000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQaShare(data, shareId) {
+      return data.keys().hasAll([
+          'shareId', 'briefId', 'ownerId', 'briefTitle', 'freelancerName',
+          'questions', 'status', 'clientName', 'clientNote', 'importedToBrief', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'shareId', 'briefId', 'ownerId', 'briefTitle', 'freelancerName',
+          'questions', 'status', 'clientName', 'clientNote', 'importedToBrief',
+          'createdAt', 'submittedAt'
+        ])
+        && isShareToken(data.shareId) && data.shareId == shareId
+        && isValidId(data.briefId)
+        && isValidId(data.ownerId)
+        && data.briefTitle is string && data.briefTitle.size() >= 1 && data.briefTitle.size() <= 200
+        && data.freelancerName is string && data.freelancerName.size() >= 1 && data.freelancerName.size() <= 120
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 30
+        && data.questions[0] is map
+        && data.status is string && data.status in ['open', 'submitted']
+        && data.clientName is string && data.clientName.size() <= 120
+        && data.clientNote is string && data.clientNote.size() <= 2000
+        && data.importedToBrief is bool
+        && data.createdAt is timestamp
+        && (!('submittedAt' in data) || data.submittedAt is timestamp);
+    }
+
+    function isValidSignoff(data, receiptId) {
+      return data.keys().hasAll([
+          'receiptId', 'briefId', 'ownerId', 'briefTitle', 'freelancerName',
+          'baselineVersion', 'clarityScore', 'projectGoal', 'timeline',
+          'contentOwnership', 'acceptanceCriteria', 'deliverables', 'exclusions',
+          'approvedAddons', 'status', 'clientSignedName', 'clientCompany',
+          'clientComment', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'receiptId', 'briefId', 'ownerId', 'briefTitle', 'freelancerName',
+          'baselineVersion', 'clarityScore', 'projectGoal', 'timeline',
+          'contentOwnership', 'acceptanceCriteria', 'deliverables', 'exclusions',
+          'approvedAddons', 'status', 'clientSignedName', 'clientCompany',
+          'clientComment', 'createdAt', 'confirmedAt'
+        ])
+        && isShareToken(data.receiptId) && data.receiptId == receiptId
+        && isValidId(data.briefId)
+        && isValidId(data.ownerId)
+        && data.briefTitle is string && data.briefTitle.size() >= 1 && data.briefTitle.size() <= 200
+        && data.freelancerName is string && data.freelancerName.size() >= 1 && data.freelancerName.size() <= 120
+        && data.baselineVersion is number && data.baselineVersion >= 1 && data.baselineVersion <= 1000
+        && data.clarityScore is number && data.clarityScore >= 0 && data.clarityScore <= 100
+        && data.projectGoal is string && data.projectGoal.size() >= 1 && data.projectGoal.size() <= 2000
+        && data.timeline is string && data.timeline.size() >= 1 && data.timeline.size() <= 1000
+        && data.contentOwnership is string && data.contentOwnership.size() >= 1 && data.contentOwnership.size() <= 1000
+        && data.acceptanceCriteria is string && data.acceptanceCriteria.size() >= 1 && data.acceptanceCriteria.size() <= 1500
+        && data.deliverables is list && data.deliverables.size() <= 50
+        && (data.deliverables.size() == 0 || data.deliverables[0] is string)
+        && data.exclusions is list && data.exclusions.size() <= 50
+        && (data.exclusions.size() == 0 || data.exclusions[0] is string)
+        && data.approvedAddons is list && data.approvedAddons.size() <= 50
+        && (data.approvedAddons.size() == 0 || data.approvedAddons[0] is map)
+        && data.status is string && data.status in ['pending', 'confirmed']
+        && data.clientSignedName is string && data.clientSignedName.size() <= 120
+        && data.clientCompany is string && data.clientCompany.size() <= 120
+        && data.clientComment is string && data.clientComment.size() <= 1000
+        && data.createdAt is timestamp
+        && (!('confirmedAt' in data) || data.confirmedAt is timestamp);
+    }
+
+    // ------------------------------------------------------------------
+    // 1. /briefs/{briefId} (Strictly Owner-Private)
+    // ------------------------------------------------------------------
+    match /briefs/{briefId} {
+      allow get: if isVerifiedUser()
+        && isValidId(briefId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(briefId)
+        && isValidBrief(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(briefId)
+        && isValidBrief(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'rawText', 'analysis', 'changeLog', 'scoreHistory',
+          'baseline', 'clarityScore', 'clarityVerdict', 'usedFallback',
+          'fallbackReason', 'activeQaShareId', 'activeSignoffId', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(briefId)
+        && existing().ownerId == request.auth.uid;
+
+      // Subcollection: Persistent Client Message Timeline (Master Gate)
+      match /timeline/{eventId} {
+        allow get: if isVerifiedUser()
+          && isValidId(briefId)
+          && isValidId(eventId)
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/briefs/$(briefId))
+          && get(/databases/$(database)/documents/briefs/$(briefId)).data.ownerId == request.auth.uid;
+
+        allow list: if isVerifiedUser()
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/briefs/$(briefId))
+          && get(/databases/$(database)/documents/briefs/$(briefId)).data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(briefId)
+          && isValidId(eventId)
+          && isValidTimelineEvent(incoming(), briefId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/briefs/$(briefId))
+          && get(/databases/$(database)/documents/briefs/$(briefId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(briefId)
+          && isValidId(eventId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/briefs/$(briefId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. /qaShares/{shareId} (Shareable Client Q&A Link — Zero Login Submit)
+    // ------------------------------------------------------------------
+    match /qaShares/{shareId} {
+      allow get: if isShareToken(shareId);
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isShareToken(shareId)
+        && isValidQaShare(incoming(), shareId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().importedToBrief == false
+        && incoming().createdAt == request.time
+        && !('submittedAt' in incoming())
+        && exists(/databases/$(database)/documents/briefs/$(incoming().briefId))
+        && get(/databases/$(database)/documents/briefs/$(incoming().briefId)).data.ownerId == request.auth.uid;
+
+      allow update: if isShareToken(shareId)
+        && isValidQaShare(incoming(), shareId)
+        && incoming().shareId == existing().shareId
+        && incoming().briefId == existing().briefId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action A: Client single-shot submission (terminal state lock)
+          (
+            existing().status == 'open'
+            && incoming().status == 'submitted'
+            && incoming().submittedAt == request.time
+            && incoming().questions.size() == existing().questions.size()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'questions', 'status', 'clientName', 'clientNote', 'submittedAt'
+            ])
+          )
+          ||
+          // Action B: Freelancer marks submitted answers as imported into brief
+          (
+            isVerifiedUser()
+            && existing().ownerId == request.auth.uid
+            && existing().status == 'submitted'
+            && incoming().importedToBrief == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['importedToBrief'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isShareToken(shareId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // 3. /signoffs/{receiptId} (One-Page Scope Sign-Off Receipt)
+    // ------------------------------------------------------------------
+    match /signoffs/{receiptId} {
+      allow get: if isShareToken(receiptId);
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isShareToken(receiptId)
+        && isValidSignoff(incoming(), receiptId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().clientSignedName == ''
+        && incoming().createdAt == request.time
+        && !('confirmedAt' in incoming())
+        && exists(/databases/$(database)/documents/briefs/$(incoming().briefId))
+        && get(/databases/$(database)/documents/briefs/$(incoming().briefId)).data.ownerId == request.auth.uid;
+
+      // Single terminal action: Client confirms scope (immutable afterward)
+      allow update: if isShareToken(receiptId)
+        && isValidSignoff(incoming(), receiptId)
+        && incoming().receiptId == existing().receiptId
+        && incoming().briefId == existing().briefId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && existing().status == 'pending'
+        && incoming().status == 'confirmed'
+        && incoming().clientSignedName.size() >= 2
+        && incoming().confirmedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'clientSignedName', 'clientCompany', 'clientComment', 'confirmedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isShareToken(receiptId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

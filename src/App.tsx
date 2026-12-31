@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Clock,
   FileText,
   GitBranch,
   ListChecks,
@@ -10,17 +11,27 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
 import type {
   AnalysisResult,
   AnalyzeApiResponse,
+  ApprovedAddon,
   BriefSummary,
   ChangeLogEntry,
   ClientQuestion,
+  QaShareDoc,
   RateConfig,
   SavedBrief,
   ScopeBaseline,
   ScoreSnapshot,
+  SignoffReceiptDoc,
   ThemeId,
+  TimelineEvent,
   WorkspaceTab,
 } from "./types/brief.ts";
 import {
@@ -31,6 +42,7 @@ import { detectVagueTerms } from "./lib/vagueDetector.ts";
 import { calculateClarityScore } from "./lib/clarityScore.ts";
 import { runLocalDeterministicParser } from "./lib/localParser.ts";
 import { generateExplicitExclusions } from "./lib/exclusionsGenerator.ts";
+import { formatMoney } from "./lib/exportFormatters.ts";
 import {
   deriveBriefTitle,
   loadRateConfig,
@@ -40,6 +52,20 @@ import {
   persistSavedBriefs,
   persistTheme,
 } from "./lib/storage.ts";
+import { auth, googleProvider, testConnection } from "./lib/firebase.ts";
+import {
+  addTimelineEvent,
+  createQaShare,
+  createSignoffReceipt,
+  deleteBriefFromFirestore,
+  markQaShareImported,
+  saveBriefToFirestore,
+  subscribeQaShare,
+  subscribeSignoffReceipt,
+  subscribeTimeline,
+  subscribeUserBriefs,
+  type NewTimelineEventInput,
+} from "./lib/firestoreRepo.ts";
 import { Header } from "./components/Header.tsx";
 import { IntakeView } from "./components/IntakeView.tsx";
 import { MetricsBar } from "./components/MetricsBar.tsx";
@@ -51,10 +77,31 @@ import { ScopeAuditTab } from "./components/ScopeAuditTab.tsx";
 import { BriefTab } from "./components/BriefTab.tsx";
 import { QuestionsTab } from "./components/QuestionsTab.tsx";
 import { ChangeLogTab } from "./components/ChangeLogTab.tsx";
+import { TimelineTab } from "./components/TimelineTab.tsx";
+import { PublicQaView } from "./components/PublicQaView.tsx";
+import { PublicSignoffView } from "./components/PublicSignoffView.tsx";
+import { ShareLinkModal } from "./components/ShareLinkModal.tsx";
 import { Toast } from "./components/Toast.tsx";
 
 const FALLBACK_BANNER_TEXT =
   "Live AI unavailable — switched to local deterministic mode";
+
+function formatQaReplyForAudit(share: QaShareDoc): string {
+  const lines: string[] = [];
+  if (share.clientName.trim()) {
+    lines.push(`Client: ${share.clientName.trim()}`);
+  }
+  share.questions.forEach((q, i) => {
+    const ans = q.answer.trim();
+    if (ans) {
+      lines.push(`Q${i + 1}: ${q.question}\nA${i + 1}: ${ans}`);
+    }
+  });
+  if (share.clientNote.trim()) {
+    lines.push(`Additional Note: ${share.clientNote.trim()}`);
+  }
+  return lines.join("\n\n").trim();
+}
 
 function applyThemeToDocument(theme: ThemeId) {
   const root = document.documentElement;
@@ -117,6 +164,18 @@ function finalizeClientValidation(
 }
 
 export default function App() {
+  // Detect public client share links before initializing workspace state
+  const shareRoute = useMemo(() => {
+    if (typeof window === "undefined") {
+      return { qaId: null as string | null, signoffId: null as string | null };
+    }
+    const params = new URLSearchParams(window.location.search);
+    return {
+      qaId: params.get("qa")?.trim() || null,
+      signoffId: params.get("signoff")?.trim() || null,
+    };
+  }, []);
+
   const [theme, setTheme] = useState<ThemeId>(() => {
     const initial = loadSavedTheme();
     if (typeof document !== "undefined") {
@@ -124,6 +183,9 @@ export default function App() {
     }
     return initial;
   });
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
 
   const [savedBriefs, setSavedBriefs] = useState<SavedBrief[]>(() =>
     loadSavedBriefs()
@@ -144,6 +206,38 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Round 3 cloud state
+  const [cloudBriefIds, setCloudBriefIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [cloudTimeline, setCloudTimeline] = useState<TimelineEvent[]>([]);
+  const [activeQaShare, setActiveQaShare] = useState<QaShareDoc | null>(null);
+  const [activeSignoff, setActiveSignoff] = useState<SignoffReceiptDoc | null>(
+    null
+  );
+  const [isCreatingShare, setIsCreatingShare] = useState(false);
+  const [isCreatingSignoff, setIsCreatingSignoff] = useState(false);
+  const [shareModal, setShareModal] = useState<{
+    title: string;
+    description: string;
+    url: string;
+    badgeText?: string;
+  } | null>(null);
+
+  const dirtyBriefIdsRef = useRef<Set<string>>(new Set());
+  const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
+  const savedBriefsRef = useRef<SavedBrief[]>(savedBriefs);
+  const cloudBriefIdsRef = useRef<Set<string>>(cloudBriefIds);
+  const notifiedQaIdsRef = useRef<Set<string>>(new Set());
+  const loggedSignoffIdsRef = useRef<Set<string>>(new Set());
+
+  savedBriefsRef.current = savedBriefs;
+  cloudBriefIdsRef.current = cloudBriefIds;
+
+  const isCloudUser = Boolean(authReady && user && user.emailVerified);
+
   useEffect(() => {
     applyThemeToDocument(theme);
     persistTheme(theme);
@@ -160,7 +254,19 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      saveTimersRef.current.forEach((t) => clearTimeout(t));
+      saveTimersRef.current.clear();
     };
+  }, []);
+
+  // Auth Readiness Gate & Firestore startup connection test
+  useEffect(() => {
+    void testConnection();
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setUser(fbUser);
+      setAuthReady(true);
+    });
+    return () => unsub();
   }, []);
 
   const activeBrief = useMemo(
@@ -191,12 +297,26 @@ export default function App() {
     };
   }, [activeBrief]);
 
+  const activeTimeline = useMemo<TimelineEvent[]>(() => {
+    if (!activeBrief) return [];
+    const localEvents = activeBrief.timeline ?? [];
+    if (!isCloudUser || cloudTimeline.length === 0) {
+      return localEvents;
+    }
+    const cloudIds = new Set(cloudTimeline.map((e) => e.id));
+    const unsynced = localEvents.filter((e) => !cloudIds.has(e.id));
+    return [...cloudTimeline, ...unsynced].sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [activeBrief, cloudTimeline, isCloudUser]);
+
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       setToastMessage(null);
-    }, 2400);
+    }, 2800);
   }, []);
 
   const handleCopy = useCallback(
@@ -206,6 +326,298 @@ export default function App() {
     },
     [showToast]
   );
+
+  // Subscribe to signed-in user's Firestore briefs (never writes inside onSnapshot)
+  useEffect(() => {
+    if (!isCloudUser || !user || shareRoute.qaId || shareRoute.signoffId) {
+      return;
+    }
+    const unsub = subscribeUserBriefs(
+      user.uid,
+      (cloudBriefs) => {
+        setCloudBriefIds(new Set(cloudBriefs.map((b) => b.id)));
+        setSavedBriefs((prev) => {
+          const map = new Map<string, SavedBrief>();
+          // Keep existing local-only briefs and dirty in-flight edits
+          for (const local of prev) {
+            map.set(local.id, local);
+          }
+          for (const remote of cloudBriefs) {
+            if (dirtyBriefIdsRef.current.has(remote.id)) continue;
+            const existing = map.get(remote.id);
+            map.set(remote.id, {
+              ...remote,
+              timeline: existing?.timeline ?? remote.timeline ?? [],
+            });
+          }
+          return Array.from(map.values()).sort(
+            (a, b) =>
+              new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+          );
+        });
+      },
+      () => {
+        // Error logged by handleFirestoreError; keep local state usable
+      }
+    );
+    return () => unsub();
+  }, [isCloudUser, user, shareRoute.qaId, shareRoute.signoffId]);
+
+  const markBriefInCloud = useCallback((briefId: string) => {
+    setCloudBriefIds((prev) => {
+      if (prev.has(briefId)) return prev;
+      const next = new Set(prev);
+      next.add(briefId);
+      return next;
+    });
+  }, []);
+
+  const ensureBriefInCloud = useCallback(
+    async (briefId: string, briefOverride?: SavedBrief): Promise<boolean> => {
+      if (!isCloudUser || !user) return false;
+      if (cloudBriefIdsRef.current.has(briefId)) return true;
+      const target =
+        briefOverride ?? savedBriefsRef.current.find((b) => b.id === briefId);
+      if (!target) return false;
+      await saveBriefToFirestore(user.uid, target);
+      markBriefInCloud(briefId);
+      return true;
+    },
+    [isCloudUser, user, markBriefInCloud]
+  );
+
+  const scheduleCloudSave = useCallback(
+    (briefId: string) => {
+      if (!isCloudUser || !user) return;
+      dirtyBriefIdsRef.current.add(briefId);
+      const existingTimer = saveTimersRef.current.get(briefId);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      const timer = setTimeout(() => {
+        saveTimersRef.current.delete(briefId);
+        const latest = savedBriefsRef.current.find((b) => b.id === briefId);
+        if (!latest) {
+          dirtyBriefIdsRef.current.delete(briefId);
+          return;
+        }
+        saveBriefToFirestore(user.uid, latest)
+          .then(() => {
+            dirtyBriefIdsRef.current.delete(briefId);
+            markBriefInCloud(briefId);
+          })
+          .catch(() => {
+            // Logged by handleFirestoreError
+          });
+      }, 1200);
+
+      saveTimersRef.current.set(briefId, timer);
+    },
+    [isCloudUser, user, markBriefInCloud]
+  );
+
+  const logTimelineEvent = useCallback(
+    (briefId: string, input: NewTimelineEventInput) => {
+      const localEvent: TimelineEvent = {
+        id: `evt-local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        briefId,
+        ownerId: user?.uid ?? "local",
+        eventType: input.eventType,
+        label: input.label,
+        content: input.content,
+        source: input.source,
+        scoreBefore: input.scoreBefore,
+        scoreAfter: input.scoreAfter,
+        verdict: input.verdict,
+        baselineVersion: input.baselineVersion,
+        createdAt: new Date().toISOString(),
+      };
+
+      setSavedBriefs((prev) =>
+        prev.map((b) =>
+          b.id === briefId
+            ? { ...b, timeline: [localEvent, ...(b.timeline ?? [])] }
+            : b
+        )
+      );
+
+      if (isCloudUser && user) {
+        ensureBriefInCloud(briefId)
+          .then((ready) => {
+            if (!ready) return null;
+            return addTimelineEvent(user.uid, briefId, input);
+          })
+          .then((persisted) => {
+            if (!persisted) return;
+            setSavedBriefs((prev) =>
+              prev.map((b) =>
+                b.id === briefId
+                  ? {
+                      ...b,
+                      timeline: (b.timeline ?? []).map((e) =>
+                        e.id === localEvent.id ? persisted : e
+                      ),
+                    }
+                  : b
+              )
+            );
+          })
+          .catch(() => {
+            // Keep local event visible even if network fails
+          });
+      }
+    },
+    [isCloudUser, user, ensureBriefInCloud]
+  );
+
+  // Live subscription to active brief's Timeline subcollection (only once parent brief exists in cloud)
+  const activeBriefInCloud = Boolean(
+    activeBriefId && cloudBriefIds.has(activeBriefId)
+  );
+  useEffect(() => {
+    if (
+      !isCloudUser ||
+      !user ||
+      !activeBriefId ||
+      shareRoute.qaId ||
+      shareRoute.signoffId
+    ) {
+      setCloudTimeline([]);
+      return;
+    }
+    if (!activeBriefInCloud) {
+      // Ensure a local-only active brief is uploaded once before subscribing to its timeline
+      void ensureBriefInCloud(activeBriefId).catch(() => {});
+      setCloudTimeline([]);
+      return;
+    }
+    const unsub = subscribeTimeline(user.uid, activeBriefId, (events) => {
+      setCloudTimeline(events);
+    });
+    return () => unsub();
+  }, [
+    isCloudUser,
+    user,
+    activeBriefId,
+    activeBriefInCloud,
+    shareRoute.qaId,
+    shareRoute.signoffId,
+    ensureBriefInCloud,
+  ]);
+
+  // Live subscription to active Q&A Share link
+  useEffect(() => {
+    const shareId = activeBrief?.activeQaShareId;
+    if (!isCloudUser || !shareId || shareRoute.qaId || shareRoute.signoffId) {
+      setActiveQaShare(null);
+      return;
+    }
+    const unsub = subscribeQaShare(shareId, (doc) => {
+      setActiveQaShare(doc);
+      if (
+        doc &&
+        doc.status === "submitted" &&
+        !doc.importedToBrief &&
+        !notifiedQaIdsRef.current.has(doc.shareId)
+      ) {
+        notifiedQaIdsRef.current.add(doc.shareId);
+        showToast("Client answered your Q&A link! Open Questions to import.");
+      }
+    });
+    return () => unsub();
+  }, [
+    isCloudUser,
+    activeBrief?.activeQaShareId,
+    shareRoute.qaId,
+    shareRoute.signoffId,
+    showToast,
+  ]);
+
+  // Live subscription to active Scope Sign-Off Receipt
+  useEffect(() => {
+    const receiptId = activeBrief?.activeSignoffId;
+    if (!isCloudUser || !receiptId || shareRoute.qaId || shareRoute.signoffId) {
+      setActiveSignoff(null);
+      return;
+    }
+    const unsub = subscribeSignoffReceipt(receiptId, (doc) => {
+      setActiveSignoff(doc);
+      if (
+        doc &&
+        doc.status === "confirmed" &&
+        activeBriefId &&
+        !loggedSignoffIdsRef.current.has(doc.receiptId)
+      ) {
+        loggedSignoffIdsRef.current.add(doc.receiptId);
+        const alreadyLogged = (activeBrief?.timeline ?? []).some(
+          (e) =>
+            e.eventType === "signoff_confirmed" &&
+            e.content.includes(doc.clientSignedName)
+        );
+        if (!alreadyLogged) {
+          logTimelineEvent(activeBriefId, {
+            eventType: "signoff_confirmed",
+            label: `Scope signed off by ${doc.clientSignedName}`,
+            content: [
+              `Baseline v${doc.baselineVersion} confirmed electronically`,
+              doc.clientCompany ? `Company: ${doc.clientCompany}` : "",
+              doc.clientComment ? `Comment: "${doc.clientComment}"` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            source: "client",
+            baselineVersion: doc.baselineVersion,
+            verdict: "Confirmed",
+          });
+          showToast(
+            `${doc.clientSignedName} signed off on Baseline v${doc.baselineVersion}!`
+          );
+        }
+      }
+    });
+    return () => unsub();
+  }, [
+    isCloudUser,
+    activeBrief?.activeSignoffId,
+    activeBrief?.timeline,
+    activeBriefId,
+    shareRoute.qaId,
+    shareRoute.signoffId,
+    logTimelineEvent,
+    showToast,
+  ]);
+
+  const handleSignIn = useCallback(async (): Promise<User | null> => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      showToast(
+        `Signed in as ${result.user.displayName || result.user.email || "user"}`
+      );
+      return result.user;
+    } catch (err) {
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code: unknown }).code)
+          : "";
+      if (code === "auth/popup-closed-by-user") {
+        return null;
+      }
+      showToast("Sign-in failed. Please allow popups and try again.");
+      return null;
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      setCloudBriefIds(new Set());
+      setCloudTimeline([]);
+      setActiveQaShare(null);
+      setActiveSignoff(null);
+      showToast("Signed out — working locally in this browser");
+    } catch {
+      showToast("Could not sign out right now");
+    }
+  }, [showToast]);
 
   const updateActiveBrief = useCallback(
     (updater: (current: SavedBrief) => SavedBrief) => {
@@ -217,8 +629,9 @@ export default function App() {
             : item
         )
       );
+      scheduleCloudSave(activeBriefId);
     },
-    [activeBriefId]
+    [activeBriefId, scheduleCloudSave]
   );
 
   const handleAnalyze = useCallback(
@@ -332,6 +745,7 @@ export default function App() {
             };
           })
         );
+        scheduleCloudSave(targetBriefId);
         setActiveBriefId(targetBriefId);
         if (usedFallback) setDismissedFallbackId(null);
 
@@ -341,6 +755,17 @@ export default function App() {
           showToast(
             `${snapshotLabel}: ${priorScore.score}% → ${nextScore.score}% (${deltaText})`
           );
+          logTimelineEvent(targetBriefId, {
+            eventType: snapshotLabel.toLowerCase().includes("q&a")
+              ? "qa_submitted"
+              : "client_reply",
+            label: snapshotLabel,
+            content: `Re-audited brief after "${snapshotLabel}".`,
+            source: "client",
+            scoreBefore: priorScore.score,
+            scoreAfter: nextScore.score,
+            verdict: nextScore.verdict,
+          });
         }
       } else {
         const newId = `brief-${Date.now()}`;
@@ -354,6 +779,18 @@ export default function App() {
           score: nextScore.score,
           verdict: nextScore.verdict,
           timestamp: now,
+        };
+        const initialEvent: TimelineEvent = {
+          id: `evt-init-${Date.now()}`,
+          briefId: newId,
+          ownerId: user?.uid ?? "local",
+          eventType: "initial_brief",
+          label: "Initial client request analyzed",
+          content: text,
+          source: "client",
+          scoreAfter: nextScore.score,
+          verdict: nextScore.verdict,
+          createdAt: now,
         };
         const newBrief: SavedBrief = {
           id: newId,
@@ -370,6 +807,7 @@ export default function App() {
           },
           changeLog: [],
           scoreHistory: [initialSnapshot],
+          timeline: [initialEvent],
           usedFallback,
           fallbackReason,
         };
@@ -378,12 +816,39 @@ export default function App() {
         setActiveTab("audit");
         setMobilePane("review");
         setDismissedFallbackId(null);
+
+        if (isCloudUser && user) {
+          saveBriefToFirestore(user.uid, newBrief)
+            .then(() => {
+              markBriefInCloud(newId);
+              return addTimelineEvent(user.uid, newId, {
+                eventType: "initial_brief",
+                label: initialEvent.label,
+                content: initialEvent.content,
+                source: "client",
+                scoreAfter: nextScore.score,
+                verdict: nextScore.verdict,
+              });
+            })
+            .catch(() => {
+              // Keep local state working
+            });
+        }
       }
 
       setRawInput(text);
       setIsAnalyzing(false);
     },
-    [rawInput, savedBriefs, showToast]
+    [
+      rawInput,
+      savedBriefs,
+      showToast,
+      scheduleCloudSave,
+      logTimelineEvent,
+      markBriefInCloud,
+      user,
+      isCloudUser,
+    ]
   );
 
   const handleAppendClientReply = useCallback(
@@ -399,6 +864,95 @@ export default function App() {
       void handleAnalyze(combined, activeBrief.id, "Client reply");
     },
     [activeBrief, handleAnalyze]
+  );
+
+  const handleCreateQaShareLink = useCallback(async () => {
+    if (!activeBrief) return;
+    const selected = activeBrief.analysis.questions.filter((q) => q.selected);
+    if (selected.length === 0) {
+      showToast("Select at least one question to share.");
+      return;
+    }
+
+    let authedUser = isCloudUser ? user : null;
+    if (!authedUser) {
+      authedUser = await handleSignIn();
+      if (!authedUser || !authedUser.emailVerified) return;
+    }
+
+    setIsCreatingShare(true);
+    try {
+      const freelancerName =
+        authedUser.displayName ||
+        authedUser.email?.split("@")[0] ||
+        "Project Lead";
+      const { shareId, url } = await createQaShare(
+        authedUser.uid,
+        freelancerName,
+        activeBrief,
+        selected
+      );
+      markBriefInCloud(activeBrief.id);
+      updateActiveBrief((cur) => ({ ...cur, activeQaShareId: shareId }));
+      setShareModal({
+        title: "Shareable Client Q&A Link",
+        description:
+          "Send this private link to your client. They can answer all questions without creating an account, and replies sync straight back here.",
+        url,
+        badgeText: `${selected.length} question${selected.length === 1 ? "" : "s"}`,
+      });
+      showToast("Shareable Q&A link created!");
+    } catch (err) {
+      let reason = "Please retry.";
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message) as { error?: string };
+          if (parsed?.error) reason = parsed.error;
+        } catch {
+          reason = err.message;
+        }
+      }
+      showToast(`Could not create Q&A link: ${reason}`);
+    } finally {
+      setIsCreatingShare(false);
+    }
+  }, [
+    activeBrief,
+    isCloudUser,
+    user,
+    handleSignIn,
+    markBriefInCloud,
+    updateActiveBrief,
+    showToast,
+  ]);
+
+  const handleImportQaAnswers = useCallback(
+    async (share: QaShareDoc) => {
+      if (!activeBrief) return;
+      const formatted = formatQaReplyForAudit(share);
+      if (!formatted) {
+        showToast("No written answers found to import.");
+        return;
+      }
+      const dateLabel = new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      });
+      const combined = `${activeBrief.rawText.trim()}\n\n--- Client Q&A Link Reply (${dateLabel}) ---\n${formatted}`;
+      await handleAnalyze(combined, activeBrief.id, "Q&A Link reply");
+
+      if (isCloudUser) {
+        markQaShareImported(share.shareId).catch(() => {
+          // Non-fatal
+        });
+      }
+      setActiveQaShare((cur) =>
+        cur && cur.shareId === share.shareId
+          ? { ...cur, importedToBrief: true }
+          : cur
+      );
+    },
+    [activeBrief, handleAnalyze, isCloudUser, showToast]
   );
 
   const handleLockBaseline = useCallback(() => {
@@ -418,14 +972,120 @@ export default function App() {
         .map((e) => e.text),
     };
     updateActiveBrief((cur) => ({ ...cur, baseline }));
+    logTimelineEvent(activeBrief.id, {
+      eventType: "baseline_locked",
+      label: `Baseline v${nextVersion} locked`,
+      content: `${baseline.deliverables.length} deliverables and ${baseline.exclusions.length} exclusions frozen at ${metrics.score}% clarity.`,
+      source: "freelancer",
+      baselineVersion: nextVersion,
+      scoreAfter: metrics.score,
+      verdict: metrics.verdict,
+    });
     showToast(`Baseline v${nextVersion} locked`);
-  }, [activeBrief, activeBriefSummary, metrics, showToast, updateActiveBrief]);
+  }, [
+    activeBrief,
+    activeBriefSummary,
+    metrics,
+    showToast,
+    updateActiveBrief,
+    logTimelineEvent,
+  ]);
 
   const handleUnlockBaseline = useCallback(() => {
     if (!activeBrief?.baseline) return;
     updateActiveBrief((cur) => ({ ...cur, baseline: undefined }));
     showToast("Baseline unlocked — edit and re-lock when ready");
   }, [activeBrief, showToast, updateActiveBrief]);
+
+  const handleCreateSignoff = useCallback(async () => {
+    if (!activeBrief || !activeBrief.baseline) return;
+
+    let authedUser = isCloudUser ? user : null;
+    if (!authedUser) {
+      authedUser = await handleSignIn();
+      if (!authedUser || !authedUser.emailVerified) return;
+    }
+
+    setIsCreatingSignoff(true);
+    try {
+      const freelancerName =
+        authedUser.displayName ||
+        authedUser.email?.split("@")[0] ||
+        "Project Lead";
+      const approvedAddons: ApprovedAddon[] = activeBrief.changeLog
+        .filter((entry) => entry.status === "Approved")
+        .map((entry) => ({
+          description: entry.description,
+          costLabel:
+            typeof entry.estimatedCost === "number" && entry.estimatedCost > 0
+              ? formatMoney(
+                  entry.estimatedCost,
+                  entry.currency ?? rateConfig.currency
+                )
+              : "Agreed",
+          days: entry.estimatedDays ?? 0,
+        }));
+
+      const { receiptId, url } = await createSignoffReceipt(
+        authedUser.uid,
+        freelancerName,
+        activeBrief,
+        activeBrief.baseline,
+        approvedAddons
+      );
+      markBriefInCloud(activeBrief.id);
+      updateActiveBrief((cur) => ({ ...cur, activeSignoffId: receiptId }));
+      setShareModal({
+        title: "One-Page Scope Sign-Off Receipt",
+        description:
+          "Share this printable agreement page with your client. They can review deliverables, exclusions, and approved add-ons, save a PDF, and confirm scope without logging in.",
+        url,
+        badgeText: `Baseline v${activeBrief.baseline.version}`,
+      });
+      showToast("Scope Sign-Off Receipt created!");
+    } catch (err) {
+      let reason = "Please retry.";
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message) as { error?: string };
+          if (parsed?.error) reason = parsed.error;
+        } catch {
+          reason = err.message;
+        }
+      }
+      showToast(`Could not create receipt: ${reason}`);
+    } finally {
+      setIsCreatingSignoff(false);
+    }
+  }, [
+    activeBrief,
+    isCloudUser,
+    user,
+    handleSignIn,
+    rateConfig.currency,
+    markBriefInCloud,
+    updateActiveBrief,
+    showToast,
+  ]);
+
+  const handleOpenActiveSignoff = useCallback(() => {
+    if (!activeSignoff) return;
+    const url = `${window.location.origin}/?signoff=${encodeURIComponent(
+      activeSignoff.receiptId
+    )}`;
+    setShareModal({
+      title: "One-Page Scope Sign-Off Receipt",
+      description:
+        activeSignoff.status === "confirmed"
+          ? `Confirmed electronically by ${activeSignoff.clientSignedName}. Open the page anytime to print or save as PDF.`
+          : "Waiting for client confirmation. Share this link so they can review and confirm scope.",
+      url,
+      badgeText:
+        activeSignoff.status === "confirmed"
+          ? "Confirmed"
+          : `Baseline v${activeSignoff.baselineVersion}`,
+    });
+  }, [activeSignoff]);
 
   const handleRegenerateExclusions = useCallback(() => {
     if (!activeBrief) return;
@@ -470,14 +1130,19 @@ export default function App() {
   const handleDeleteBrief = useCallback(
     (id: string) => {
       setSavedBriefs((prev) => prev.filter((b) => b.id !== id));
+      if (isCloudUser) {
+        deleteBriefFromFirestore(id).catch(() => {
+          // Logged by handleFirestoreError
+        });
+      }
       if (activeBriefId === id) {
         setActiveBriefId(null);
         setRawInput("");
         setActiveAnchor(null);
       }
-      showToast("Brief deleted from local history");
+      showToast(isCloudUser ? "Brief deleted" : "Brief deleted from local history");
     },
-    [activeBriefId, showToast]
+    [activeBriefId, isCloudUser, showToast]
   );
 
   const showFallbackBanner =
@@ -523,8 +1188,23 @@ export default function App() {
           count: activeBrief.changeLog.length,
           icon: GitBranch,
         },
+        {
+          id: "timeline",
+          label: "Timeline",
+          shortLabel: "Timeline",
+          count: activeTimeline.length,
+          icon: Clock,
+        },
       ]
     : [];
+
+  // Standalone public client views (zero login required)
+  if (shareRoute.qaId) {
+    return <PublicQaView shareId={shareRoute.qaId} />;
+  }
+  if (shareRoute.signoffId) {
+    return <PublicSignoffView receiptId={shareRoute.signoffId} />;
+  }
 
   return (
     <div
@@ -542,6 +1222,10 @@ export default function App() {
         onSelectBrief={handleSelectBrief}
         onDeleteBrief={handleDeleteBrief}
         onNewRequest={handleNewRequest}
+        user={user}
+        authReady={authReady}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={() => void handleSignOut()}
       />
 
       {/* Fallback Banner */}
@@ -623,6 +1307,10 @@ export default function App() {
             scoreHistory={activeBrief.scoreHistory}
             onLockBaseline={handleLockBaseline}
             onUnlockBaseline={handleUnlockBaseline}
+            activeSignoff={activeSignoff}
+            isCreatingSignoff={isCreatingSignoff}
+            onCreateSignoff={() => void handleCreateSignoff()}
+            onOpenActiveSignoff={handleOpenActiveSignoff}
           />
 
           {/* Mobile Pane Switcher */}
@@ -801,6 +1489,13 @@ export default function App() {
                         }))
                       }
                       onCopy={handleCopy}
+                      activeQaShare={activeQaShare}
+                      isCreatingShare={isCreatingShare}
+                      isAnalyzing={isAnalyzing}
+                      onCreateShareLink={() => void handleCreateQaShareLink()}
+                      onImportShareAnswers={(share) =>
+                        void handleImportQaAnswers(share)
+                      }
                     />
                   )}
 
@@ -812,13 +1507,41 @@ export default function App() {
                       rateConfig={rateConfig}
                       onChangeRateConfig={setRateConfig}
                       onLockBaseline={handleLockBaseline}
-                      onChangeEntries={(nextEntries: ChangeLogEntry[]) =>
+                      onChangeEntries={(nextEntries: ChangeLogEntry[]) => {
+                        if (nextEntries.length > activeBrief.changeLog.length) {
+                          const added = nextEntries[0];
+                          if (added) {
+                            logTimelineEvent(activeBrief.id, {
+                              eventType: "change_logged",
+                              label: "Change request logged",
+                              content: added.description,
+                              source: "client",
+                              verdict: added.status,
+                            });
+                          }
+                        }
                         updateActiveBrief((cur) => ({
                           ...cur,
                           changeLog: nextEntries,
-                        }))
-                      }
+                        }));
+                      }}
                       onCopy={handleCopy}
+                    />
+                  )}
+
+                  {activeTab === "timeline" && (
+                    <TimelineTab
+                      events={activeTimeline}
+                      isCloudSynced={isCloudUser}
+                      onAddNote={(label, content, source) =>
+                        logTimelineEvent(activeBrief.id, {
+                          eventType:
+                            source === "client" ? "client_reply" : "initial_brief",
+                          label,
+                          content,
+                          source,
+                        })
+                      }
                     />
                   )}
                 </div>
@@ -826,6 +1549,17 @@ export default function App() {
             </div>
           </main>
         </>
+      )}
+
+      {shareModal && (
+        <ShareLinkModal
+          title={shareModal.title}
+          description={shareModal.description}
+          url={shareModal.url}
+          badgeText={shareModal.badgeText}
+          onCopy={handleCopy}
+          onClose={() => setShareModal(null)}
+        />
       )}
 
       <Toast message={toastMessage} />

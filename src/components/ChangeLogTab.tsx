@@ -118,6 +118,7 @@ export function ChangeLogTab({
     useState<ChangeLogEntry["status"]>("Pending Approval");
   const [estHours, setEstHours] = useState<string>("4");
   const [estDays, setEstDays] = useState<string>("1");
+  const [customCost, setCustomCost] = useState<string>("");
 
   // Pushback Preview state per entry
   const [openPushback, setOpenPushback] = useState<{
@@ -127,7 +128,11 @@ export function ChangeLogTab({
 
   const parsedHours = Math.max(0, Number(estHours) || 0);
   const parsedDays = Math.max(0, Number(estDays) || 0);
-  const computedCost = parsedHours * Math.max(0, rateConfig.hourlyRate);
+  const autoCost = Math.round(parsedHours * Math.max(0, rateConfig.hourlyRate));
+  const hasCustomCost = customCost.trim() !== "";
+  const computedCost = hasCustomCost
+    ? Math.max(0, Math.round(Number(customCost) || 0))
+    : autoCost;
 
   const handleCheckCreep = async () => {
     if (!baseline) return;
@@ -207,6 +212,7 @@ export function ChangeLogTab({
     setStatus("Pending Approval");
     setEstHours("4");
     setEstDays("1");
+    setCustomCost("");
   };
 
   const updateEntry = (id: string, patch: Partial<ChangeLogEntry>) => {
@@ -575,7 +581,7 @@ export function ChangeLogTab({
           />
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
           <label
             className="flex flex-col gap-1 text-xs font-medium"
             style={{ color: "var(--fg-muted)" }}
@@ -659,6 +665,28 @@ export function ChangeLogTab({
             />
           </label>
 
+          <label
+            className="flex flex-col gap-1 text-xs font-medium"
+            style={{ color: "var(--fg-muted)" }}
+          >
+            Cost ({rateConfig.currency})
+            <input
+              type="number"
+              min={0}
+              step={10}
+              value={customCost}
+              placeholder={String(autoCost)}
+              onChange={(e) => setCustomCost(e.target.value)}
+              title="Leave blank to auto-calculate from Est. Hours × Hourly Rate, or enter a custom flat fee"
+              className="h-9 px-2 text-xs font-mono-data tabular-nums control-radius"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                color: "var(--fg-primary)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            />
+          </label>
+
           <button
             type="submit"
             disabled={!description.trim()}
@@ -668,10 +696,18 @@ export function ChangeLogTab({
               color: "var(--accent-fg)",
             }}
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Log ({formatMoney(computedCost, rateConfig.currency)})
+            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {computedCost > 0
+              ? `Log (${formatMoney(computedCost, rateConfig.currency)})`
+              : "Log Change"}
           </button>
         </div>
+
+        <p className="text-[11px]" style={{ color: "var(--fg-muted)" }}>
+          {hasCustomCost
+            ? `Using custom flat cost: ${formatMoney(computedCost, rateConfig.currency)}. Clear Cost to auto-calculate from hours.`
+            : `Auto-calculated: ${parsedHours}h × ${formatMoney(rateConfig.hourlyRate, rateConfig.currency)}/hr = ${formatMoney(autoCost, rateConfig.currency)}. Edit Est. Hours, change the Estimator rate above, or enter a custom Cost.`}
+        </p>
       </form>
 
       {/* Summary Counts */}

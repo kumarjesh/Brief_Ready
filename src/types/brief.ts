@@ -128,6 +128,84 @@ export interface ClarityMetrics {
   verdict: ClarityVerdict;
 }
 
+export type TimelineEventType =
+  | "initial_brief"
+  | "screenshot"
+  | "voice_note"
+  | "client_reply"
+  | "qa_submitted"
+  | "score_update"
+  | "baseline_locked"
+  | "scope_check"
+  | "change_logged"
+  | "signoff_confirmed";
+
+export interface TimelineEvent {
+  id: string;
+  briefId: string;
+  ownerId: string;
+  eventType: TimelineEventType;
+  label: string;
+  content: string;
+  source: "freelancer" | "client" | "system";
+  scoreBefore?: number;
+  scoreAfter?: number;
+  verdict?: string;
+  baselineVersion?: number;
+  createdAt: string;
+}
+
+export interface QaShareItem {
+  id: string;
+  priority: QuestionPriority;
+  question: string;
+  answer: string;
+}
+
+export interface QaShareDoc {
+  shareId: string;
+  briefId: string;
+  ownerId: string;
+  briefTitle: string;
+  freelancerName: string;
+  questions: QaShareItem[];
+  status: "open" | "submitted";
+  clientName: string;
+  clientNote: string;
+  importedToBrief: boolean;
+  createdAt: string;
+  submittedAt?: string;
+}
+
+export interface ApprovedAddon {
+  description: string;
+  costLabel: string;
+  days: number;
+}
+
+export interface SignoffReceiptDoc {
+  receiptId: string;
+  briefId: string;
+  ownerId: string;
+  briefTitle: string;
+  freelancerName: string;
+  baselineVersion: number;
+  clarityScore: number;
+  projectGoal: string;
+  timeline: string;
+  contentOwnership: string;
+  acceptanceCriteria: string;
+  deliverables: string[];
+  exclusions: string[];
+  approvedAddons: ApprovedAddon[];
+  status: "pending" | "confirmed";
+  clientSignedName: string;
+  clientCompany: string;
+  clientComment: string;
+  createdAt: string;
+  confirmedAt?: string;
+}
+
 export interface SavedBrief {
   id: string;
   title: string;
@@ -140,6 +218,9 @@ export interface SavedBrief {
   fallbackReason?: string;
   baseline?: ScopeBaseline;
   scoreHistory?: ScoreSnapshot[];
+  activeQaShareId?: string;
+  activeSignoffId?: string;
+  timeline?: TimelineEvent[];
 }
 
 export interface AnalyzeApiResponse {
@@ -155,4 +236,9 @@ export interface MediaExtractResponse {
   modelUsed: string;
 }
 
-export type WorkspaceTab = "audit" | "brief" | "questions" | "changelog";
+export type WorkspaceTab =
+  | "audit"
+  | "brief"
+  | "questions"
+  | "changelog"
+  | "timeline";

@@ -1,0 +1,382 @@
+{
+  "entities": {
+    "Brief": {
+      "title": "Brief",
+      "description": "An audited project brief owned by a signed-in freelancer.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the freelancer who owns this brief.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short display title for the brief.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "rawText": {
+          "type": "string",
+          "description": "Verbatim client request thread (including appended replies).",
+          "minLength": 1,
+          "maxLength": 25000
+        },
+        "analysis": {
+          "type": "object",
+          "description": "Structured analysis map containing requirements, vagueTerms, brief, and questions."
+        },
+        "changeLog": {
+          "type": "array",
+          "description": "Bounded list (max 100) of post-kickoff change log entries."
+        },
+        "scoreHistory": {
+          "type": "array",
+          "description": "Bounded list (max 100) of Clarity Score snapshots."
+        },
+        "baseline": {
+          "type": "object",
+          "description": "Optional locked Baseline v1+ scope snapshot."
+        },
+        "clarityScore": {
+          "type": "number",
+          "description": "Deterministic Clarity Score between 0 and 100."
+        },
+        "clarityVerdict": {
+          "type": "string",
+          "enum": ["Safe to Quote", "Clarify Before Quoting", "High Scope Risk"]
+        },
+        "usedFallback": {
+          "type": "boolean",
+          "description": "Whether the latest audit used the deterministic local parser."
+        },
+        "fallbackReason": {
+          "type": "string",
+          "description": "Optional diagnostic message when fallback mode was triggered.",
+          "maxLength": 500
+        },
+        "activeQaShareId": {
+          "type": "string",
+          "description": "Optional ID of the latest shareable Client Q&A link.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeSignoffId": {
+          "type": "string",
+          "description": "Optional ID of the latest Scope Sign-Off Receipt.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set at creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every save."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "rawText",
+        "analysis",
+        "changeLog",
+        "scoreHistory",
+        "clarityScore",
+        "clarityVerdict",
+        "usedFallback",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TimelineEvent": {
+      "title": "TimelineEvent",
+      "description": "A single chronological event in a brief's persistent Client Message Timeline.",
+      "type": "object",
+      "properties": {
+        "briefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "initial_brief",
+            "screenshot",
+            "voice_note",
+            "client_reply",
+            "qa_submitted",
+            "score_update",
+            "baseline_locked",
+            "scope_check",
+            "change_logged",
+            "signoff_confirmed"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["freelancer", "client", "system"]
+        },
+        "scoreBefore": {
+          "type": "number"
+        },
+        "scoreAfter": {
+          "type": "number"
+        },
+        "verdict": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "baselineVersion": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "briefId",
+        "ownerId",
+        "eventType",
+        "label",
+        "content",
+        "source",
+        "createdAt"
+      ]
+    },
+    "QaShare": {
+      "title": "QaShare",
+      "description": "A shareable, unguessable Client Q&A link allowing a client to answer P0/P1/P2 questions without logging in.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "freelancerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list (1-30) of clarification questions and client answers."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "submitted"]
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientNote": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "importedToBrief": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareId",
+        "briefId",
+        "ownerId",
+        "briefTitle",
+        "freelancerName",
+        "questions",
+        "status",
+        "clientName",
+        "clientNote",
+        "importedToBrief",
+        "createdAt"
+      ]
+    },
+    "SignoffReceipt": {
+      "title": "SignoffReceipt",
+      "description": "A one-page Scope Sign-Off Receipt frozen from a locked Baseline version for client review and confirmation.",
+      "type": "object",
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "freelancerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "baselineVersion": {
+          "type": "number"
+        },
+        "clarityScore": {
+          "type": "number"
+        },
+        "projectGoal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "timeline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "contentOwnership": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "acceptanceCriteria": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "deliverables": {
+          "type": "array",
+          "description": "Bounded list (0-50) of confirmed deliverable strings."
+        },
+        "exclusions": {
+          "type": "array",
+          "description": "Bounded list (0-50) of active exclusion strings."
+        },
+        "approvedAddons": {
+          "type": "array",
+          "description": "Bounded list (0-50) of approved change-log add-ons."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "confirmed"]
+        },
+        "clientSignedName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientCompany": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientComment": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "confirmedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "receiptId",
+        "briefId",
+        "ownerId",
+        "briefTitle",
+        "freelancerName",
+        "baselineVersion",
+        "clarityScore",
+        "projectGoal",
+        "timeline",
+        "contentOwnership",
+        "acceptanceCriteria",
+        "deliverables",
+        "exclusions",
+        "approvedAddons",
+        "status",
+        "clientSignedName",
+        "clientCompany",
+        "clientComment",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/briefs/{briefId}": {
+      "schema": { "$ref": "#/entities/Brief" },
+      "description": "Private audited project briefs owned strictly by the authenticated freelancer."
+    },
+    "/briefs/{briefId}/timeline/{eventId}": {
+      "schema": { "$ref": "#/entities/TimelineEvent" },
+      "description": "Chronological Client Message Timeline events tied to a parent brief."
+    },
+    "/qaShares/{shareId}": {
+      "schema": { "$ref": "#/entities/QaShare" },
+      "description": "Unguessable shareable Client Q&A links readable by exact ID with single-shot client submission."
+    },
+    "/signoffs/{receiptId}": {
+      "schema": { "$ref": "#/entities/SignoffReceipt" },
+      "description": "Unguessable one-page Scope Sign-Off Receipts readable by exact ID with single-shot client confirmation."
+    }
+  }
+}

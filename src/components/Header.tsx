@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
+  Cloud,
   History,
+  LogIn,
+  LogOut,
   Palette,
   Plus,
   Trash2,
 } from "lucide-react";
+import type { User } from "firebase/auth";
 import type { SavedBrief, ThemeId } from "../types/brief.ts";
 import { calculateClarityScore } from "../lib/clarityScore.ts";
 
@@ -18,6 +22,10 @@ interface HeaderProps {
   onSelectBrief: (id: string) => void;
   onDeleteBrief: (id: string) => void;
   onNewRequest: () => void;
+  user: User | null;
+  authReady: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 const THEME_OPTIONS: {
@@ -63,8 +71,14 @@ export function Header({
   onSelectBrief,
   onDeleteBrief,
   onNewRequest,
+  user,
+  authReady,
+  onSignIn,
+  onSignOut,
 }: HeaderProps) {
-  const [openMenu, setOpenMenu] = useState<"theme" | "history" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"theme" | "history" | "account" | null>(
+    null
+  );
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -186,7 +200,7 @@ export function Header({
                     color: "var(--fg-muted)",
                   }}
                 >
-                  <span>Local Saved Briefs</span>
+                  <span>{user ? "Cloud Saved Briefs" : "Local Saved Briefs"}</span>
                   <span className="font-mono-data tabular-nums">
                     {savedBriefs.length}
                   </span>
@@ -377,6 +391,131 @@ export function Header({
             )}
           </div>
 
+          {/* Google Account / Cloud Sync */}
+          {authReady && (
+            <div className="relative">
+              {user ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenMenu(openMenu === "account" ? null : "account")
+                    }
+                    aria-expanded={openMenu === "account"}
+                    aria-haspopup="menu"
+                    aria-label="Account menu"
+                    className="flex h-9 items-center gap-1.5 px-2 sm:px-2.5 text-xs font-medium control-radius whitespace-nowrap shrink-0 transition-colors duration-150"
+                    style={{
+                      backgroundColor: "var(--bg-header-control)",
+                      color: "var(--fg-header)",
+                      border: "1px solid var(--border-header)",
+                    }}
+                  >
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-5 w-5 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <span
+                        className="h-5 w-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+                        style={{
+                          backgroundColor: "var(--accent)",
+                          color: "var(--accent-fg)",
+                        }}
+                      >
+                        {(user.displayName || user.email || "U")
+                          .slice(0, 1)
+                          .toUpperCase()}
+                      </span>
+                    )}
+                    <span className="hidden xl:inline max-w-[110px] truncate">
+                      {user.displayName?.split(" ")[0] || "Account"}
+                    </span>
+                    <ChevronDown
+                      className="h-3.5 w-3.5 shrink-0 opacity-75"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {openMenu === "account" && (
+                    <div
+                      role="menu"
+                      aria-label="User account"
+                      className="absolute right-0 mt-2 w-64 overflow-hidden control-radius shadow-xl z-50"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        color: "var(--fg-primary)",
+                        border: "1px solid var(--border-strong)",
+                      }}
+                    >
+                      <div
+                        className="px-3.5 py-3 border-b"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div
+                          className="text-sm font-semibold truncate"
+                          style={{ color: "var(--fg-primary)" }}
+                        >
+                          {user.displayName || "BriefReady User"}
+                        </div>
+                        <div
+                          className="text-xs truncate mt-0.5"
+                          style={{ color: "var(--fg-muted)" }}
+                        >
+                          {user.email}
+                        </div>
+                        <div
+                          className="mt-2 inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: "var(--confirmed-bg)",
+                            color: "var(--confirmed-fg)",
+                            border: "1px solid var(--confirmed-border)",
+                          }}
+                        >
+                          <Cloud className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          Cloud sync active
+                        </div>
+                      </div>
+                      <div className="p-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onSignOut();
+                          }}
+                          className="w-full flex items-center gap-2 rounded px-2.5 py-2 text-xs font-medium text-left transition-colors hover:bg-[var(--missing-bg)] hover:text-[var(--missing-fg)]"
+                          style={{ color: "var(--fg-secondary)" }}
+                        >
+                          <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          Sign out
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="flex h-9 items-center gap-1.5 px-2.5 sm:px-3 text-xs font-semibold control-radius whitespace-nowrap shrink-0 transition-colors duration-150"
+                  style={{
+                    backgroundColor: "var(--bg-header-control)",
+                    color: "var(--fg-header)",
+                    border: "1px solid var(--border-header)",
+                  }}
+                  title="Sign in with Google for cloud sync, shareable Q&A links, and scope receipts"
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">Sign in</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Primary Action: New Request */}
           <button
             type="button"
@@ -388,7 +527,8 @@ export function Header({
             }}
           >
             <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>New Request</span>
+            <span className="hidden sm:inline">New Request</span>
+            <span className="sm:hidden">New</span>
           </button>
         </div>
       </div>
