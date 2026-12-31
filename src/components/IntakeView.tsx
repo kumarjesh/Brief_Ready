@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { ArrowRight, Loader2, Lock, Quote, ListChecks, MessageSquareText } from "lucide-react";
+import {
+  ArrowRight,
+  Loader2,
+  Lock,
+  Quote,
+  ListChecks,
+  MessageSquareText,
+  Play,
+} from "lucide-react";
 import { SAMPLE_PRESETS } from "../lib/samples.ts";
 import { MediaIntakeButtons } from "./MediaIntakeButtons.tsx";
 
@@ -7,6 +15,7 @@ interface IntakeViewProps {
   rawInput: string;
   onChangeInput: (val: string) => void;
   onAnalyze: (textOverride?: string) => void;
+  onStartDemo: () => void;
   isAnalyzing: boolean;
   errorMessage: string | null;
 }
@@ -17,6 +26,7 @@ export function IntakeView({
   rawInput,
   onChangeInput,
   onAnalyze,
+  onStartDemo,
   isAnalyzing,
   errorMessage,
 }: IntakeViewProps) {
@@ -42,6 +52,25 @@ export function IntakeView({
           quote, flags vague wording, and drafts prioritized clarification
           questions.
         </p>
+
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={isAnalyzing}
+            onClick={onStartDemo}
+            className="inline-flex h-10 items-center gap-2 px-4 text-sm font-semibold control-radius whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 disabled:opacity-50"
+            style={{
+              backgroundColor: "var(--accent)",
+              color: "var(--accent-fg)",
+            }}
+          >
+            <Play className="h-3.5 w-3.5 fill-current shrink-0" aria-hidden="true" />
+            Try Demo Walkthrough
+          </button>
+          <span className="text-xs" style={{ color: "var(--fg-muted)" }}>
+            5-step interactive tour · no sign-in required
+          </span>
+        </div>
       </div>
 
       {/* Main Input Card */}

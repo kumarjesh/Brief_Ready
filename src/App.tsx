@@ -81,6 +81,15 @@ import { TimelineTab } from "./components/TimelineTab.tsx";
 import { PublicQaView } from "./components/PublicQaView.tsx";
 import { PublicSignoffView } from "./components/PublicSignoffView.tsx";
 import { ShareLinkModal } from "./components/ShareLinkModal.tsx";
+import { DemoTourBar } from "./components/DemoTourBar.tsx";
+import { DemoSignoffModal } from "./components/DemoSignoffModal.tsx";
+import {
+  DEMO_CHANGE_ENTRY_ID,
+  DEMO_QA_SHARE,
+  DEMO_SIGNOFF_RECEIPT,
+  DEMO_STEPS,
+  getDemoBriefForStep,
+} from "./lib/demoData.ts";
 import { Toast } from "./components/Toast.tsx";
 
 const FALLBACK_BANNER_TEXT =
@@ -224,6 +233,12 @@ export default function App() {
     badgeText?: string;
   } | null>(null);
 
+  // Isolated in-memory interactive demo walkthrough state (never hits Firestore/localStorage)
+  const [demoStep, setDemoStep] = useState<number | null>(null);
+  const [demoBrief, setDemoBrief] = useState<SavedBrief | null>(null);
+  const [showDemoSignoff, setShowDemoSignoff] = useState(false);
+  const isDemoActive = demoStep !== null && demoBrief !== null;
+
   const dirtyBriefIdsRef = useRef<Set<string>>(new Set());
   const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
@@ -270,8 +285,11 @@ export default function App() {
   }, []);
 
   const activeBrief = useMemo(
-    () => savedBriefs.find((b) => b.id === activeBriefId) ?? null,
-    [savedBriefs, activeBriefId]
+    () =>
+      isDemoActive
+        ? demoBrief
+        : savedBriefs.find((b) => b.id === activeBriefId) ?? null,
+    [isDemoActive, demoBrief, savedBriefs, activeBriefId]
   );
 
   const metrics = useMemo(
@@ -300,7 +318,7 @@ export default function App() {
   const activeTimeline = useMemo<TimelineEvent[]>(() => {
     if (!activeBrief) return [];
     const localEvents = activeBrief.timeline ?? [];
-    if (!isCloudUser || cloudTimeline.length === 0) {
+    if (isDemoActive || !isCloudUser || cloudTimeline.length === 0) {
       return localEvents;
     }
     const cloudIds = new Set(cloudTimeline.map((e) => e.id));
@@ -309,7 +327,18 @@ export default function App() {
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-  }, [activeBrief, cloudTimeline, isCloudUser]);
+  }, [activeBrief, cloudTimeline, isCloudUser, isDemoActive]);
+
+  const effectiveQaShare = useMemo<QaShareDoc | null>(
+    () => (isDemoActive ? (demoStep >= 2 ? DEMO_QA_SHARE : null) : activeQaShare),
+    [isDemoActive, demoStep, activeQaShare]
+  );
+
+  const effectiveSignoff = useMemo<SignoffReceiptDoc | null>(
+    () =>
+      isDemoActive ? (demoStep >= 4 ? DEMO_SIGNOFF_RECEIPT : null) : activeSignoff,
+    [isDemoActive, demoStep, activeSignoff]
+  );
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -432,6 +461,13 @@ export default function App() {
         createdAt: new Date().toISOString(),
       };
 
+      if (isDemoActive) {
+        setDemoBrief((prev) =>
+          prev ? { ...prev, timeline: [localEvent, ...(prev.timeline ?? [])] } : prev
+        );
+        return;
+      }
+
       setSavedBriefs((prev) =>
         prev.map((b) =>
           b.id === briefId
@@ -466,7 +502,7 @@ export default function App() {
           });
       }
     },
-    [isCloudUser, user, ensureBriefInCloud]
+    [isDemoActive, isCloudUser, user, ensureBriefInCloud]
   );
 
   // Live subscription to active brief's Timeline subcollection (only once parent brief exists in cloud)
@@ -621,6 +657,12 @@ export default function App() {
 
   const updateActiveBrief = useCallback(
     (updater: (current: SavedBrief) => SavedBrief) => {
+      if (isDemoActive) {
+        setDemoBrief((prev) =>
+          prev ? { ...updater(prev), updatedAt: new Date().toISOString() } : prev
+        );
+        return;
+      }
       if (!activeBriefId) return;
       setSavedBriefs((prev) =>
         prev.map((item) =>
@@ -631,8 +673,32 @@ export default function App() {
       );
       scheduleCloudSave(activeBriefId);
     },
-    [activeBriefId, scheduleCloudSave]
+    [isDemoActive, activeBriefId, scheduleCloudSave]
   );
+
+  const goToDemoStep = useCallback((step: number) => {
+    const clamped = Math.min(DEMO_STEPS.length, Math.max(1, step));
+    const meta = DEMO_STEPS.find((s) => s.step === clamped) ?? DEMO_STEPS[0];
+    setDemoStep(clamped);
+    setDemoBrief(getDemoBriefForStep(clamped));
+    setActiveAnchor(null);
+    setActiveTab(meta.tab);
+    setMobilePane("review");
+    setShowDemoSignoff(clamped === 4);
+  }, []);
+
+  const handleStartDemo = useCallback(() => {
+    setIntakeError(null);
+    goToDemoStep(1);
+  }, [goToDemoStep]);
+
+  const handleExitDemo = useCallback(() => {
+    setDemoStep(null);
+    setDemoBrief(null);
+    setShowDemoSignoff(false);
+    setActiveAnchor(null);
+    setActiveTab("audit");
+  }, []);
 
   const handleAnalyze = useCallback(
     async (
@@ -1107,6 +1173,9 @@ export default function App() {
   }, [activeBrief, showToast, updateActiveBrief]);
 
   const handleNewRequest = useCallback(() => {
+    setDemoStep(null);
+    setDemoBrief(null);
+    setShowDemoSignoff(false);
     setActiveBriefId(null);
     setRawInput("");
     setIntakeError(null);
@@ -1118,6 +1187,9 @@ export default function App() {
     (id: string) => {
       const found = savedBriefs.find((b) => b.id === id);
       if (!found) return;
+      setDemoStep(null);
+      setDemoBrief(null);
+      setShowDemoSignoff(false);
       setActiveBriefId(id);
       setRawInput(found.rawText);
       setActiveAnchor(null);
@@ -1248,6 +1320,15 @@ export default function App() {
         onSignOut={() => void handleSignOut()}
       />
 
+      {/* Interactive Demo Tour Bar */}
+      {isDemoActive && demoStep !== null && (
+        <DemoTourBar
+          currentStep={demoStep}
+          onSelectStep={goToDemoStep}
+          onExit={handleExitDemo}
+        />
+      )}
+
       {/* Fallback Banner */}
       {showFallbackBanner && (
         <div
@@ -1312,6 +1393,7 @@ export default function App() {
             if (intakeError) setIntakeError(null);
           }}
           onAnalyze={(override) => handleAnalyze(override, null)}
+          onStartDemo={handleStartDemo}
           isAnalyzing={isAnalyzing}
           errorMessage={intakeError}
         />
@@ -1327,10 +1409,18 @@ export default function App() {
             scoreHistory={activeBrief.scoreHistory}
             onLockBaseline={handleLockBaseline}
             onUnlockBaseline={handleUnlockBaseline}
-            activeSignoff={activeSignoff}
+            activeSignoff={effectiveSignoff}
             isCreatingSignoff={isCreatingSignoff}
-            onCreateSignoff={() => void handleCreateSignoff()}
-            onOpenActiveSignoff={handleOpenActiveSignoff}
+            onCreateSignoff={() =>
+              isDemoActive
+                ? setShowDemoSignoff(true)
+                : void handleCreateSignoff()
+            }
+            onOpenActiveSignoff={() =>
+              isDemoActive
+                ? setShowDemoSignoff(true)
+                : handleOpenActiveSignoff()
+            }
           />
 
           {/* Mobile Pane Switcher */}
@@ -1509,12 +1599,18 @@ export default function App() {
                         }))
                       }
                       onCopy={handleCopy}
-                      activeQaShare={activeQaShare}
+                      activeQaShare={effectiveQaShare}
                       isCreatingShare={isCreatingShare}
                       isAnalyzing={isAnalyzing}
-                      onCreateShareLink={() => void handleCreateQaShareLink()}
+                      onCreateShareLink={() =>
+                        isDemoActive
+                          ? goToDemoStep(2)
+                          : void handleCreateQaShareLink()
+                      }
                       onImportShareAnswers={(share) =>
-                        void handleImportQaAnswers(share)
+                        isDemoActive
+                          ? goToDemoStep(2)
+                          : void handleImportQaAnswers(share)
                       }
                     />
                   )}
@@ -1527,6 +1623,11 @@ export default function App() {
                       rateConfig={rateConfig}
                       onChangeRateConfig={setRateConfig}
                       onLockBaseline={handleLockBaseline}
+                      defaultOpenPushbackId={
+                        isDemoActive && demoStep !== null && demoStep >= 3
+                          ? DEMO_CHANGE_ENTRY_ID
+                          : undefined
+                      }
                       onChangeEntries={(nextEntries: ChangeLogEntry[]) => {
                         if (nextEntries.length > activeBrief.changeLog.length) {
                           const added = nextEntries[0];
@@ -1552,7 +1653,7 @@ export default function App() {
                   {activeTab === "timeline" && (
                     <TimelineTab
                       events={activeTimeline}
-                      isCloudSynced={isCloudUser}
+                      isCloudSynced={isCloudUser && !isDemoActive}
                       onAddNote={(label, content, source) =>
                         logTimelineEvent(activeBrief.id, {
                           eventType:
@@ -1569,6 +1670,14 @@ export default function App() {
             </div>
           </main>
         </>
+      )}
+
+      {isDemoActive && showDemoSignoff && (
+        <DemoSignoffModal
+          receipt={DEMO_SIGNOFF_RECEIPT}
+          onContinueToTimeline={() => goToDemoStep(5)}
+          onClose={() => setShowDemoSignoff(false)}
+        />
       )}
 
       {shareModal && (

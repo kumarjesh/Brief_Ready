@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -35,6 +35,7 @@ interface ChangeLogTabProps {
   onLockBaseline: () => void;
   onChangeEntries: (next: ChangeLogEntry[]) => void;
   onCopy: (text: string, label: string) => void;
+  defaultOpenPushbackId?: string;
 }
 
 const IMPACTS: ChangeLogEntry["impact"][] = ["Timeline", "Cost", "Both", "None"];
@@ -102,6 +103,7 @@ export function ChangeLogTab({
   onLockBaseline,
   onChangeEntries,
   onCopy,
+  defaultOpenPushbackId,
 }: ChangeLogTabProps) {
   // Creep Checker state
   const [checkMsg, setCheckMsg] = useState("");
@@ -124,7 +126,17 @@ export function ChangeLogTab({
   const [openPushback, setOpenPushback] = useState<{
     id: string;
     channel: "whatsapp" | "email";
-  } | null>(null);
+  } | null>(() =>
+    defaultOpenPushbackId
+      ? { id: defaultOpenPushbackId, channel: "whatsapp" }
+      : null
+  );
+
+  useEffect(() => {
+    if (defaultOpenPushbackId) {
+      setOpenPushback({ id: defaultOpenPushbackId, channel: "whatsapp" });
+    }
+  }, [defaultOpenPushbackId]);
 
   const parsedHours = Math.max(0, Number(estHours) || 0);
   const parsedDays = Math.max(0, Number(estDays) || 0);
