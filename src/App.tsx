@@ -1129,8 +1129,24 @@ export default function App() {
 
   const handleDeleteBrief = useCallback(
     (id: string) => {
+      const pendingTimer = saveTimersRef.current.get(id);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        saveTimersRef.current.delete(id);
+      }
+      dirtyBriefIdsRef.current.delete(id);
+
+      const wasInCloud = cloudBriefIdsRef.current.has(id);
+      if (wasInCloud) {
+        setCloudBriefIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+
       setSavedBriefs((prev) => prev.filter((b) => b.id !== id));
-      if (isCloudUser) {
+      if (isCloudUser && wasInCloud) {
         deleteBriefFromFirestore(id).catch(() => {
           // Logged by handleFirestoreError
         });
@@ -1140,7 +1156,11 @@ export default function App() {
         setRawInput("");
         setActiveAnchor(null);
       }
-      showToast(isCloudUser ? "Brief deleted" : "Brief deleted from local history");
+      showToast(
+        isCloudUser && wasInCloud
+          ? "Brief deleted"
+          : "Brief deleted from local history"
+      );
     },
     [activeBriefId, isCloudUser, showToast]
   );
